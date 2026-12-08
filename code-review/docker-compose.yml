@@ -1,17 +1,10 @@
-version: '3.8'
+# Local PostgreSQL for development: docker compose up -d
 services:
   postgres:
     image: postgres:16
-    container_name: codereview-postgres
     environment:
       POSTGRES_DB: codereview
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: localdev
     ports:
       - "5432:5432"
-
-  redis:
-    image: redis:7
-    container_name: codereview-redis
-    ports:
-      - "6379:6379"
