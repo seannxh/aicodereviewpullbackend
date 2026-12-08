@@ -84,6 +84,12 @@ class SecurityAndAccessTest {
     }
 
     @Test
+    void healthIsPublicAndOtherEndpointsAreNot() throws Exception {
+        mvc.perform(get("/actuator/health")).andExpect(status().isOk());
+        mvc.perform(get("/actuator/env").with(alice())).andExpect(status().isForbidden());
+    }
+
+    @Test
     void meReturnsTheSignedInUser() throws Exception {
         mvc.perform(get("/api/auth/me").with(alice()))
                 .andExpect(status().isOk())
