@@ -37,7 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class GitHubAppAuthService {
 
-    @Value("${github.app.id}")
+    @Value("${github.app.id:}")
     private String appId;
 
     @Value("${github.app.private-key:}")
@@ -47,10 +47,39 @@ public class GitHubAppAuthService {
     private String privateKeyPath;
 
     private final OkHttpClient httpClient = new OkHttpClient();
+    private final String apiUrl;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     // installationId -> cached token
     private final Map<Long, CachedToken> tokenCache = new ConcurrentHashMap<>();
+
+    public GitHubAppAuthService(com.sean.code_review.config.AppProperties app) {
+        this.apiUrl = app.githubApiUrl();
+    }
+
+    /** True when an App id and private key are configured. */
+    public boolean isConfigured() {
+        return !appId.isBlank() && (!privateKeyEnv.isBlank() || !privateKeyPath.isBlank());
+    }
+
+    /** The installation covering a repository, or empty if the App is not installed there. */
+    public java.util.Optional<Long> findInstallationId(String repoFullName) throws Exception {
+        if (!isConfigured()) {
+            return java.util.Optional.empty();
+        }
+        Request request = new Request.Builder()
+                .url(apiUrl + "/repos/" + repoFullName + "/installation")
+                .addHeader("Authorization", "Bearer " + generateAppJwt())
+                .addHeader("Accept", "application/vnd.github+json")
+                .build();
+        try (Response response = httpClient.newCall(request).execute()) {
+            if (!response.isSuccessful()) {
+                return java.util.Optional.empty();
+            }
+            long id = objectMapper.readTree(response.body().string()).path("id").asLong(0);
+            return id > 0 ? java.util.Optional.of(id) : java.util.Optional.empty();
+        }
+    }
 
     @PostConstruct
     public void registerBouncyCastle() {
@@ -157,7 +186,7 @@ public class GitHubAppAuthService {
     // -------------------------------------------------------------------------
 
     private String fetchInstallationToken(long installationId, String jwt) throws IOException {
-        String url = "https://api.github.com/app/installations/" + installationId + "/access_tokens";
+        String url = apiUrl + "/app/installations/" + installationId + "/access_tokens";
 
         Request request = new Request.Builder()
                 .url(url)
@@ -172,12 +201,12 @@ public class GitHubAppAuthService {
             if (!response.isSuccessful()) {
                 throw new IOException(
                         "Failed to fetch installation token for installation " + installationId
-                        + ": HTTP " + response.code() + " — " + body);
+                        + ": HTTP " + response.code());
             }
             JsonNode json = objectMapper.readTree(body);
             String token = json.path("token").asText();
             if (token == null || token.isBlank()) {
-                throw new IOException("GitHub returned no token in response: " + body);
+                throw new IOException("GitHub returned no installation token");
             }
             return token;
         }

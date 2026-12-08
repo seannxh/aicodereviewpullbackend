@@ -1,12 +1,21 @@
 package com.sean.code_review.repository;
 
 import com.sean.code_review.model.entity.Review;
+import com.sean.code_review.model.entity.ReviewStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 
-@Repository
 public interface ReviewRepository extends JpaRepository<Review, String> {
-    List<Review> findByRepoFullNameOrderByCreatedAtDesc(String repoFullName);
-    List<Review> findByStatus(String status);
+
+    List<Review> findTop200ByOrderByCreatedAtDesc();
+
+    List<Review> findByStatusIn(Collection<ReviewStatus> statuses);
+
+    long countByCreatedAtAfter(Instant since);
+
+    boolean existsByRepoFullNameAndPrNumberAndHeadShaAndStatusNot(
+            String repoFullName, Integer prNumber, String headSha, ReviewStatus status);
 }

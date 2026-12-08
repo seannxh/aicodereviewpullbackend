@@ -1,0 +1,48 @@
+package com.sean.code_review.dto;
+
+import com.sean.code_review.model.entity.Review;
+import com.sean.code_review.model.entity.ReviewComment;
+import com.sean.code_review.model.entity.ReviewStatus;
+
+import java.time.Instant;
+import java.util.List;
+
+/** API representation of a review. Entities are never serialised directly. */
+public record ReviewDto(
+        String id,
+        String repoFullName,
+        int prNumber,
+        String prTitle,
+        String prUrl,
+        ReviewStatus status,
+        String summary,
+        String errorMessage,
+        Instant createdAt,
+        Instant completedAt,
+        Counts counts,
+        List<CommentDto> comments) {
+
+    public record Counts(long error, long warning, long suggestion) {
+    }
+
+    public record CommentDto(String id, String filePath, Integer lineNumber, String severity, String comment,
+                             String suggestion, boolean postedToGithub) {
+    }
+
+    /** @param includeComments false for list views, which only need the counts */
+    public static ReviewDto from(Review r, List<ReviewComment> comments, boolean includeComments) {
+        return new ReviewDto(
+                r.getId(), r.getRepoFullName(), r.getPrNumber(), r.getPrTitle(),
+                "https://github.com/" + r.getRepoFullName() + "/pull/" + r.getPrNumber(),
+                r.getStatus(), r.getSummary(), r.getErrorMessage(), r.getCreatedAt(), r.getCompletedAt(),
+                new Counts(count(comments, "error"), count(comments, "warning"), count(comments, "suggestion")),
+                includeComments
+                        ? comments.stream().map(c -> new CommentDto(c.getId(), c.getFilePath(), c.getLineNumber(),
+                                c.getSeverity(), c.getComment(), c.getSuggestion(), c.isPostedToGithub())).toList()
+                        : null);
+    }
+
+    private static long count(List<ReviewComment> comments, String severity) {
+        return comments.stream().filter(c -> severity.equals(c.getSeverity())).count();
+    }
+}

@@ -1,39 +1,39 @@
 package com.sean.code_review.model.entity;
 
 import jakarta.persistence.*;
-import lombok.Data;
+import lombok.Getter;
+import lombok.Setter;
 
-@Data
+@Getter
+@Setter
 @Entity
-@Table(name = "review_comments")
+@Table(name = "review_comments", indexes = @Index(name = "idx_comments_review", columnList = "review_id"))
 public class ReviewComment {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private String id;
 
-    @ManyToOne(fetch = FetchType.LAZY)
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "review_id")
     private Review review;
 
-    @Column(name = "file_path")
+    @Column(name = "file_path", length = 1024)
     private String filePath;
 
     @Column(name = "line_number")
     private Integer lineNumber;
 
-    @Column(name = "severity")
+    /** "error", "warning" or "suggestion" */
+    @Column(name = "severity", length = 16)
     private String severity;
-
-    //columnDefinition = "TEXT" — for comment/suggestion,
-    // makes the DB column allow long text (regular VARCHAR has a length limit, TEXT doesn't).
 
     @Column(name = "comment", columnDefinition = "TEXT")
     private String comment;
 
     @Column(name = "suggestion", columnDefinition = "TEXT")
     private String suggestion;
-    // postedToGithub = false — tracks whether this comment has actually been posted back to GitHub yet (default: not yet)
-    @Column(name = "posted_to_github")
-    private Boolean postedToGithub = false;
+
+    @Column(name = "posted_to_github", nullable = false)
+    private boolean postedToGithub;
 }
