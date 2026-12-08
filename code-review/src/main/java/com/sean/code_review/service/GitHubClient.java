@@ -1,0 +1,117 @@
+package com.sean.code_review.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sean.code_review.config.AppProperties;
+import okhttp3.*;
+import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/** Thin GitHub REST client. Every call takes the token to act with; there is no shared fallback token. */
+@Component
+public class GitHubClient {
+
+    private static final MediaType JSON = MediaType.parse("application/json");
+    private static final String ACCEPT = "application/vnd.github+json";
+
+    private final String baseUrl;
+    private final OkHttpClient http = new OkHttpClient.Builder().callTimeout(Duration.ofSeconds(60)).build();
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    public GitHubClient(AppProperties app) {
+        this.baseUrl = app.githubApiUrl();
+    }
+
+    public record PullRequest(String title, String headSha, boolean draft) {
+    }
+
+    public record Permissions(boolean read, boolean write) {
+    }
+
+    public record InlineComment(String path, int line, String body) {
+    }
+
+    /** Empty when the repository does not exist or the token cannot see it. */
+    public Optional<Permissions> permissions(String repo, String token) {
+        try (Response response = get("/repos/" + repo, token, ACCEPT)) {
+            if (response.code() == 404 || response.code() == 403 || response.code() == 401) {
+                return Optional.empty();
+            }
+            JsonNode permissions = mapper.readTree(requireOk(response)).path("permissions");
+            return Optional.of(new Permissions(permissions.path("pull").asBoolean(), permissions.path("push").asBoolean()));
+        } catch (IOException e) {
+            throw unreachable();
+        }
+    }
+
+    public PullRequest pullRequest(String repo, int number, String token) {
+        try (Response response = get("/repos/" + repo + "/pulls/" + number, token, ACCEPT)) {
+            JsonNode pr = mapper.readTree(requireOk(response));
+            return new PullRequest(pr.path("title").asText(), pr.path("head").path("sha").asText(), pr.path("draft").asBoolean());
+        } catch (IOException e) {
+            throw unreachable();
+        }
+    }
+
+    public String diff(String repo, int number, String token) {
+        try (Response response = get("/repos/" + repo + "/pulls/" + number, token, "application/vnd.github.v3.diff")) {
+            return requireOk(response);
+        } catch (IOException e) {
+            throw unreachable();
+        }
+    }
+
+    /** Posts one pull request review. Returns false if GitHub rejects it as invalid (HTTP 422). */
+    public boolean createReview(String repo, int number, String commitSha, String body,
+                                List<InlineComment> comments, String token) {
+        try {
+            String payload = mapper.writeValueAsString(Map.of(
+                    "commit_id", commitSha,
+                    "event", "COMMENT",
+                    "body", body,
+                    "comments", comments.stream()
+                            .map(c -> Map.of("path", c.path(), "line", c.line(), "side", "RIGHT", "body", c.body()))
+                            .toList()));
+            Request request = builder("/repos/" + repo + "/pulls/" + number + "/reviews", token, ACCEPT)
+                    .post(RequestBody.create(payload, JSON))
+                    .build();
+            try (Response response = http.newCall(request).execute()) {
+                if (response.code() == 422) {
+                    return false;
+                }
+                requireOk(response);
+                return true;
+            }
+        } catch (IOException e) {
+            throw unreachable();
+        }
+    }
+
+    private Response get(String path, String token, String accept) throws IOException {
+        return http.newCall(builder(path, token, accept).build()).execute();
+    }
+
+    private Request.Builder builder(String path, String token, String accept) {
+        return new Request.Builder()
+                .url(baseUrl + path)
+                .header("Authorization", "Bearer " + token)
+                .header("Accept", accept)
+                .header("X-GitHub-Api-Version", "2022-11-28");
+    }
+
+    private static String requireOk(Response response) throws IOException {
+        if (!response.isSuccessful()) {
+            throw new GitHubException("GitHub request failed (HTTP " + response.code() + ")", response.code());
+        }
+        return response.body().string();
+    }
+
+    private static GitHubException unreachable() {
+        return new GitHubException("GitHub is unreachable", 0);
+    }
+}
