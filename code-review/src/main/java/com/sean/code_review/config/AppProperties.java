@@ -14,6 +14,7 @@ import java.util.Locale;
  * @param dailyReviewLimit   maximum reviews started in any 24 hour window (caps model spend)
  * @param githubApiUrl       GitHub REST API base URL
  * @param synchronousReviews run reviews on the calling thread (used by tests)
+ * @param maxDiffChars       largest amount of diff sent to the model; whole files beyond it are skipped and listed
  */
 @ConfigurationProperties("app")
 public record AppProperties(
@@ -21,7 +22,8 @@ public record AppProperties(
         @DefaultValue List<String> allowedOwners,
         @DefaultValue("50") int dailyReviewLimit,
         @DefaultValue("https://api.github.com") String githubApiUrl,
-        @DefaultValue("false") boolean synchronousReviews) {
+        @DefaultValue("false") boolean synchronousReviews,
+        @DefaultValue("400000") int maxDiffChars) {
 
     public AppProperties {
         publicUrl = publicUrl.replaceAll("/+$", "");
