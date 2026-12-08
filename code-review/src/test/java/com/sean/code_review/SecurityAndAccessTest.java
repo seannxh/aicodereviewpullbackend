@@ -1,0 +1,154 @@
+package com.sean.code_review;
+
+import com.sean.code_review.model.entity.Review;
+import com.sean.code_review.repository.ReviewCommentRepository;
+import com.sean.code_review.repository.ReviewRepository;
+import com.sean.code_review.review.ReviewModel;
+import com.sean.code_review.service.GitHubClient;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.oauth2Login;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+class SecurityAndAccessTest {
+
+    @Autowired MockMvc mvc;
+    @Autowired ReviewRepository reviews;
+    @Autowired ReviewCommentRepository comments;
+    @Autowired ClientRegistrationRepository registrations;
+    @MockitoBean GitHubClient github;
+    @MockitoBean ReviewModel model;
+
+    @BeforeEach
+    void stubs() {
+        // "alice" can see and write octo/mine; she cannot see octo/secret
+        when(github.permissions(eq("octo/mine"), anyString()))
+                .thenReturn(Optional.of(new GitHubClient.Permissions(true, true)));
+        when(github.permissions(eq("octo/secret"), anyString())).thenReturn(Optional.empty());
+        when(github.permissions(eq("octo/readonly"), anyString()))
+                .thenReturn(Optional.of(new GitHubClient.Permissions(true, false)));
+        when(github.pullRequest(anyString(), anyInt(), anyString()))
+                .thenReturn(new GitHubClient.PullRequest("Add feature", "abc123", false));
+        when(github.diff(anyString(), anyInt(), any())).thenReturn("diff --git a/A.java b/A.java");
+        when(model.review(anyString())).thenReturn(new ReviewModel.ReviewResult("ok", List.of()));
+    }
+
+    private RequestPostProcessor alice() {
+        return oauth2Login()
+                .clientRegistration(registrations.findByRegistrationId("github"))
+                .attributes(a -> a.putAll(Map.of("login", "alice", "avatar_url", "http://a/x.png")));
+    }
+
+    private Review saved(String repo) {
+        Review r = new Review();
+        r.setRepoFullName(repo);
+        r.setPrNumber(1);
+        r.setPrTitle("t");
+        r.setHeadSha("s");
+        return reviews.save(r);
+    }
+
+    @Test
+    void apiRequiresSignIn() throws Exception {
+        mvc.perform(get("/api/reviews")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void meReturnsTheSignedInUser() throws Exception {
+        mvc.perform(get("/api/auth/me").with(alice()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.githubUsername").value("alice"));
+    }
+
+    @Test
+    void usersOnlySeeReviewsForRepositoriesTheyCanRead() throws Exception {
+        Review mine = saved("octo/mine");
+        Review secret = saved("octo/secret");
+
+        mvc.perform(get("/api/reviews").with(alice()))
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].repoFullName").value("octo/mine"));
+        mvc.perform(get("/api/reviews/" + mine.getId()).with(alice())).andExpect(status().isOk());
+        mvc.perform(get("/api/reviews/" + secret.getId()).with(alice())).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void manualReviewNeedsCsrfTokenAllowedOwnerAndWriteAccess() throws Exception {
+        String ok = "{\"repository\":\"https://github.com/octo/mine\",\"prNumber\":7}";
+        mvc.perform(post("/api/reviews").with(alice()).contentType(MediaType.APPLICATION_JSON).content(ok))
+                .andExpect(status().isForbidden()); // no CSRF token
+        mvc.perform(request("{\"repository\":\"stranger/repo\",\"prNumber\":1}")).andExpect(status().isForbidden());
+        mvc.perform(request("{\"repository\":\"octo/readonly\",\"prNumber\":1}")).andExpect(status().isNotFound());
+        mvc.perform(request("{\"repository\":\"octo/../../user\",\"prNumber\":1}")).andExpect(status().isBadRequest());
+        mvc.perform(request("{\"repository\":\"octo/mine\",\"prNumber\":0}")).andExpect(status().isBadRequest());
+        assertEquals(0, reviews.count());
+
+        mvc.perform(request(ok)).andExpect(status().isAccepted()).andExpect(jsonPath("$.status").value("complete"));
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request(String json) {
+        return post("/api/reviews").with(alice()).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(json);
+    }
+
+    @Test
+    void webhookRejectsBadSignatures() throws Exception {
+        mvc.perform(post("/api/webhooks/github").header("X-GitHub-Event", "pull_request")
+                        .header("X-Hub-Signature-256", "sha256=00").content("{}"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/webhooks/github").header("X-GitHub-Event", "pull_request").content("{}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void webhookReviewsAllowedOwnersOnceAndIgnoresOthers() throws Exception {
+        // installation id 0: with no App configured the processor fails the review, but it is queued exactly once
+        mvc.perform(webhook(payload("stranger/repo"))).andExpect(status().isOk());
+        assertEquals(0, reviews.count());
+
+        mvc.perform(webhook(payload("octo/mine"))).andExpect(status().isAccepted());
+        assertEquals(1, reviews.count());
+    }
+
+    private static String payload(String repo) {
+        return "{\"action\":\"opened\",\"number\":3,\"repository\":{\"full_name\":\"" + repo + "\"},"
+                + "\"pull_request\":{\"title\":\"t\",\"draft\":false,\"head\":{\"sha\":\"abc\"}}}";
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder webhook(String body) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec("test-webhook-secret".getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String signature = "sha256=" + HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+        return post("/api/webhooks/github").header("X-GitHub-Event", "pull_request")
+                .header("X-Hub-Signature-256", signature).content(body);
+    }
+}
