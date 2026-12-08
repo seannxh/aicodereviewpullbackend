@@ -1,53 +1,81 @@
 package com.sean.code_review.controller;
 
+import com.sean.code_review.dto.ReviewDto;
+import com.sean.code_review.exception.ApiException;
 import com.sean.code_review.model.entity.Review;
+import com.sean.code_review.model.entity.ReviewComment;
+import com.sean.code_review.repository.ReviewCommentRepository;
 import com.sean.code_review.repository.ReviewRepository;
-import com.sean.code_review.service.ClaudeReviewService;
-import lombok.Getter;
-import lombok.Setter;
+import com.sean.code_review.service.RepositoryAccessService;
+import com.sean.code_review.service.ReviewService;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.annotation.RegisteredOAuth2AuthorizedClient;
+import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+/** Every read is filtered by what the signed-in user can see on GitHub. */
 @RestController
 @RequestMapping("/api/reviews")
-@CrossOrigin(origins = "http://localhost:5173")
-public class  ReviewController {
+public class ReviewController {
 
-    private final ReviewRepository reviewRepository;
-    private final ClaudeReviewService claudeReviewService;
+    public record ReviewRequest(String repository, int prNumber) {
+    }
 
-    public ReviewController(ReviewRepository reviewRepository,
-                            ClaudeReviewService claudeReviewService) {
-        this.reviewRepository = reviewRepository;
-        this.claudeReviewService = claudeReviewService;
+    private final ReviewRepository reviews;
+    private final ReviewCommentRepository comments;
+    private final ReviewService reviewService;
+    private final RepositoryAccessService access;
+
+    public ReviewController(ReviewRepository reviews, ReviewCommentRepository comments,
+                            ReviewService reviewService, RepositoryAccessService access) {
+        this.reviews = reviews;
+        this.comments = comments;
+        this.reviewService = reviewService;
+        this.access = access;
+    }
+
+    @GetMapping
+    public List<ReviewDto> list(@AuthenticationPrincipal OAuth2User user,
+                                @RegisteredOAuth2AuthorizedClient("github") OAuth2AuthorizedClient client) {
+        List<Review> visible = reviews.findTop200ByOrderByCreatedAtDesc().stream()
+                .filter(r -> access.canRead(login(user), r.getRepoFullName(), token(client)))
+                .toList();
+        Map<String, List<ReviewComment>> byReview = comments.findByReviewIdIn(visible.stream().map(Review::getId).toList())
+                .stream().collect(Collectors.groupingBy(c -> c.getReview().getId()));
+        return visible.stream()
+                .map(r -> ReviewDto.from(r, byReview.getOrDefault(r.getId(), List.of()), false))
+                .toList();
+    }
+
+    @GetMapping("/{id}")
+    public ReviewDto get(@PathVariable String id, @AuthenticationPrincipal OAuth2User user,
+                         @RegisteredOAuth2AuthorizedClient("github") OAuth2AuthorizedClient client) {
+        // same answer for "doesn't exist" and "not yours", so ids can't be probed
+        Review review = reviews.findById(id)
+                .filter(r -> access.canRead(login(user), r.getRepoFullName(), token(client)))
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Review not found"));
+        return ReviewDto.from(review, comments.findByReviewIdOrderByFilePathAscLineNumberAsc(id), true);
     }
 
     @PostMapping
-    public ResponseEntity<Review> startManualReview(@RequestBody ReviewRequest request) {
-        String repoFullName = request.getRepoUrl()
-                .replace("https://github.com/", "")
-                .replace("http://github.com/", "")
-                .replace(".git", "")
-                .trim();
-
-        Review review = new Review();
-        review.setRepoFullName(repoFullName);
-        review.setPrNumber(request.getPrNumber());
-        review.setPrTitle("Manual Review");
-        review.setStatus("pending");
-
-        reviewRepository.save(review);
-
-        claudeReviewService.reviewPullRequest(review);
-
-        return ResponseEntity.ok(review);
+    public ResponseEntity<ReviewDto> create(@RequestBody ReviewRequest request, @AuthenticationPrincipal OAuth2User user,
+                                            @RegisteredOAuth2AuthorizedClient("github") OAuth2AuthorizedClient client) {
+        Review review = reviewService.requestManual(request.repository(), request.prNumber(), login(user), token(client));
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(ReviewDto.from(review, List.of(), false));
     }
 
-    @Setter
-    @Getter
-    public static class ReviewRequest {
-        private String repoUrl;
-        private int prNumber;
+    private static String login(OAuth2User user) {
+        return user.getAttribute("login");
+    }
 
+    private static String token(OAuth2AuthorizedClient client) {
+        return client.getAccessToken().getTokenValue();
     }
 }
