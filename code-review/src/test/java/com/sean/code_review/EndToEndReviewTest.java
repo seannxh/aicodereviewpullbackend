@@ -41,6 +41,7 @@ class EndToEndReviewTest {
     static final Map<String, String> bodies = new ConcurrentHashMap<>();
     static final Map<String, String> headers = new ConcurrentHashMap<>();
     static volatile String stopReason = "end_turn";
+    static volatile int tokenStatus = 200;
 
     static final String DIFF = """
             diff --git a/A.java b/A.java
@@ -62,7 +63,7 @@ class EndToEndReviewTest {
             public MockResponse dispatch(RecordedRequest request) {
                 String path = request.getPath();
                 if (path.endsWith("/access_tokens")) {
-                    return json("{\"token\":\"installation-token\"}");
+                    return json("{\"token\":\"installation-token\"}").setResponseCode(tokenStatus);
                 }
                 if (path.endsWith("/reviews")) {
                     bodies.put("github", request.getBody().readUtf8());
@@ -116,6 +117,7 @@ class EndToEndReviewTest {
     void reset() {
         bodies.clear();
         stopReason = "end_turn";
+        tokenStatus = 200;
         comments.deleteAll();
         reviews.deleteAll();
     }
@@ -156,8 +158,19 @@ class EndToEndReviewTest {
         assertNull(bodies.get("github"));
     }
 
+    @Test
+    void aRejectedAppSignInNamesTheSettingsToCheck() throws Exception {
+        tokenStatus = 401;
+
+        deliver("sha-3");
+
+        Review review = reviews.findAll().get(0);
+        assertEquals(ReviewStatus.FAILED, review.getStatus());
+        assertTrue(review.getErrorMessage().contains("GITHUB_PRIVATE_KEY"), review.getErrorMessage());
+    }
+
     private void deliver(String sha) throws Exception {
-        String payload = "{\"action\":\"opened\",\"number\":3,\"installation\":{\"id\":42},"
+        String payload = "{\"action\":\"opened\",\"number\":3,\"installation\":{\"id\":" + (tokenStatus == 200 ? 42 : 43) + "},"
                 + "\"repository\":{\"full_name\":\"octo/mine\"},"
                 + "\"pull_request\":{\"title\":\"t\",\"head\":{\"sha\":\"" + sha + "\"}}}";
         Mac mac = Mac.getInstance("HmacSHA256");

@@ -123,7 +123,7 @@ public class GitHubAppAuthService {
         Instant now = Instant.now();
 
         return Jwts.builder()
-                .issuer(appId)
+                .issuer(appId.strip())
                 .issuedAt(Date.from(now.minusSeconds(60)))   // clock-drift buffer
                 .expiration(Date.from(now.plusSeconds(540))) // 9 min (max is 10)
                 .signWith(privateKey, Jwts.SIG.RS256)

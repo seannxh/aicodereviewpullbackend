@@ -3,6 +3,7 @@ package com.sean.code_review.review;
 import com.anthropic.client.AnthropicClient;
 import com.anthropic.client.okhttp.AnthropicOkHttpClient;
 import com.anthropic.core.JsonValue;
+import com.anthropic.errors.AnthropicException;
 import com.anthropic.errors.AnthropicIoException;
 import com.anthropic.errors.AnthropicServiceException;
 import com.anthropic.errors.RateLimitException;
@@ -61,7 +62,8 @@ public class ClaudeReviewModel implements ReviewModel {
                              @Value("${claude.base-url:https://api.anthropic.com}") String baseUrl,
                              @Value("${claude.model:claude-opus-5-5}") String model) {
         this.client = AnthropicOkHttpClient.builder()
-                .apiKey(apiKey)
+                // a pasted key often carries a trailing newline or space
+                .apiKey(apiKey.strip())
                 .baseUrl(baseUrl)
                 .timeout(Duration.ofMinutes(10))
                 .build();
@@ -93,6 +95,10 @@ public class ClaudeReviewModel implements ReviewModel {
             throw new ReviewModelException("The AI service could not process this review", e);
         } catch (AnthropicIoException e) {
             throw new ReviewModelException("The AI service could not be reached", e);
+        } catch (AnthropicException e) {
+            throw new ReviewModelException("The AI service returned a response that could not be read", e);
+        } catch (IllegalArgumentException e) {
+            throw new ReviewModelException("The AI request could not be built. Check CLAUDE_API_KEY on the server.", e);
         }
     }
 

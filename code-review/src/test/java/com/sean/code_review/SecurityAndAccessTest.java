@@ -145,6 +145,13 @@ class SecurityAndAccessTest {
         assertEquals(1, reviews.count());
     }
 
+    @Test
+    void aWebhookReviewWithoutAWorkingAppSaysWhy() throws Exception {
+        mvc.perform(webhook(payload("octo/mine"))).andExpect(status().isAccepted());
+
+        assertEquals("The GitHub App is not installed on this repository", reviews.findAll().get(0).getErrorMessage());
+    }
+
     private static String payload(String repo) {
         return "{\"action\":\"opened\",\"number\":3,\"repository\":{\"full_name\":\"" + repo + "\"},"
                 + "\"pull_request\":{\"title\":\"t\",\"draft\":false,\"head\":{\"sha\":\"abc\"}}}";

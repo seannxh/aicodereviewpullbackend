@@ -112,7 +112,19 @@ public class ReviewProcessor {
                 : summary + "\n\nNot reviewed: " + String.join(", ", diff.skipped()) + ".";
     }
 
-    private String resolveToken(Review review, String userToken) throws Exception {
+    private String resolveToken(Review review, String userToken) {
+        try {
+            return installationOrUserToken(review, userToken);
+        } catch (GitHubException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("GitHub App sign-in failed: {}", causes(e));
+            throw new GitHubException("Could not sign in as the GitHub App. Check GITHUB_APP_ID and "
+                    + "GITHUB_PRIVATE_KEY on the server.", 401);
+        }
+    }
+
+    private String installationOrUserToken(Review review, String userToken) throws Exception {
         Long installation = review.getInstallationId();
         if (installation == null) {
             installation = appAuth.findInstallationId(review.getRepoFullName()).orElse(null);
@@ -155,6 +167,18 @@ public class ReviewProcessor {
         review.setStatus(ReviewStatus.FAILED);
         review.setErrorMessage(userMessage);
         log.warn("Review {} of {}#{} failed: {} ({})", review.getId(), review.getRepoFullName(),
-                review.getPrNumber(), userMessage, e.getClass().getSimpleName());
+                review.getPrNumber(), userMessage, causes(e));
+    }
+
+    /** Exception types and where they were thrown. Messages are left out: they can echo keys or source code. */
+    private static String causes(Throwable e) {
+        StringBuilder out = new StringBuilder();
+        for (Throwable t = e; t != null && out.length() < 600; t = t.getCause()) {
+            out.append(out.isEmpty() ? "" : " <- ").append(t.getClass().getName());
+            if (t.getStackTrace().length > 0) {
+                out.append(" at ").append(t.getStackTrace()[0]);
+            }
+        }
+        return out.toString();
     }
 }
