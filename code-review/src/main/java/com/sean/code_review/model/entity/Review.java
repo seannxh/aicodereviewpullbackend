@@ -1,13 +1,18 @@
 package com.sean.code_review.model.entity;
 
 import jakarta.persistence.*;
-import lombok.Data;
-import java.time.LocalDateTime;
-import java.util.List;
+import lombok.Getter;
+import lombok.Setter;
 
-@Data
+import java.time.Instant;
+
+@Getter
+@Setter
 @Entity
-@Table(name = "reviews")
+@Table(name = "reviews", indexes = {
+        @Index(name = "idx_reviews_created", columnList = "created_at"),
+        @Index(name = "idx_reviews_pr", columnList = "repo_full_name, pr_number, head_sha")
+})
 public class Review {
 
     @Id
@@ -20,23 +25,34 @@ public class Review {
     @Column(name = "pr_number", nullable = false)
     private Integer prNumber;
 
-    @Column(name = "pr_title")
+    @Column(name = "pr_title", length = 512)
     private String prTitle;
 
-    @Column(name = "status")
-    private String status = "pending";
+    /** Commit the review was run against; used to ignore duplicate webhook deliveries. */
+    @Column(name = "head_sha", length = 64)
+    private String headSha;
 
-    /**
-     * GitHub App installation ID extracted from the webhook payload
-     * (installation.id). Null for reviews created via the manual API endpoint.
-     * When null or 0 the services fall back to the PAT token.
-     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status", nullable = false, length = 16)
+    private ReviewStatus status = ReviewStatus.PENDING;
+
+    /** GitHub App installation that sent the webhook; null for manual reviews. */
     @Column(name = "installation_id")
     private Long installationId;
 
-    @Column(name = "created_at")
-    private LocalDateTime createdAt = LocalDateTime.now();
+    /** GitHub login that requested a manual review; null for webhook reviews. */
+    @Column(name = "requested_by")
+    private String requestedBy;
 
-    @OneToMany(mappedBy = "review", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
-    private List<ReviewComment> comments;
+    @Column(name = "summary", columnDefinition = "TEXT")
+    private String summary;
+
+    @Column(name = "error_message", length = 512)
+    private String errorMessage;
+
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt = Instant.now();
+
+    @Column(name = "completed_at")
+    private Instant completedAt;
 }
