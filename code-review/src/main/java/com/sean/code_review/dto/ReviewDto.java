@@ -14,6 +14,8 @@ public record ReviewDto(
         int prNumber,
         String prTitle,
         String prUrl,
+        String headSha,
+        String requestedBy,
         ReviewStatus status,
         String summary,
         String errorMessage,
@@ -34,6 +36,7 @@ public record ReviewDto(
         return new ReviewDto(
                 r.getId(), r.getRepoFullName(), r.getPrNumber(), r.getPrTitle(),
                 "https://github.com/" + r.getRepoFullName() + "/pull/" + r.getPrNumber(),
+                r.getHeadSha(), r.getRequestedBy(),
                 r.getStatus(), r.getSummary(), r.getErrorMessage(), r.getCreatedAt(), r.getCompletedAt(),
                 new Counts(count(comments, "error"), count(comments, "warning"), count(comments, "suggestion")),
                 includeComments

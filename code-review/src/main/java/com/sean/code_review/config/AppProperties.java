@@ -34,6 +34,11 @@ public record AppProperties(
                 .toList();
     }
 
+    /** True when the GitHub login is itself on the owner allowlist. */
+    public boolean isAllowedOwner(String login) {
+        return login != null && allowedOwners.contains(login.toLowerCase(Locale.ROOT));
+    }
+
     /** @param repoFullName "owner/name" */
     public boolean isAllowedRepository(String repoFullName) {
         int slash = repoFullName.indexOf('/');

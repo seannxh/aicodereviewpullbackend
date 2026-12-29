@@ -38,6 +38,8 @@ public class RepositoryAccessService {
             GitHubClient.Permissions permissions =
                     github.permissions(repo, token).orElse(new GitHubClient.Permissions(false, false));
             entry = new Entry(permissions, Instant.now().plus(TTL));
+            Instant now = Instant.now();
+            cache.values().removeIf(e -> now.isAfter(e.expiresAt()));
             cache.put(key, entry);
         }
         return entry.permissions();

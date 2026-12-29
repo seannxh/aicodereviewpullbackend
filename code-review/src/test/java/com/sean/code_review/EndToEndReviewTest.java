@@ -4,6 +4,8 @@ import com.sean.code_review.model.entity.Review;
 import com.sean.code_review.model.entity.ReviewStatus;
 import com.sean.code_review.repository.ReviewCommentRepository;
 import com.sean.code_review.repository.ReviewRepository;
+import com.sean.code_review.service.ReviewProcessor;
+import com.sean.code_review.service.ReviewerSwitch;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -42,6 +44,7 @@ class EndToEndReviewTest {
     static final Map<String, String> headers = new ConcurrentHashMap<>();
     static volatile String stopReason = "end_turn";
     static volatile int tokenStatus = 200;
+    static volatile int postStatus = 200;
 
     static final String DIFF = """
             diff --git a/A.java b/A.java
@@ -68,7 +71,7 @@ class EndToEndReviewTest {
                 if (path.endsWith("/reviews")) {
                     bodies.put("github", request.getBody().readUtf8());
                     headers.put("github", request.getHeader("Authorization"));
-                    return json("{}");
+                    return json("{}").setResponseCode(postStatus);
                 }
                 if (path.endsWith("/v1/messages")) {
                     bodies.put("claude", request.getBody().readUtf8());
@@ -112,12 +115,16 @@ class EndToEndReviewTest {
     @Autowired MockMvc mvc;
     @Autowired ReviewRepository reviews;
     @Autowired ReviewCommentRepository comments;
+    @Autowired ReviewerSwitch reviewer;
+    @Autowired ReviewProcessor processor;
 
     @BeforeEach
     void reset() {
         bodies.clear();
         stopReason = "end_turn";
         tokenStatus = 200;
+        postStatus = 200;
+        reviewer.setMain(true, "octo");
         comments.deleteAll();
         reviews.deleteAll();
     }
@@ -167,6 +174,43 @@ class EndToEndReviewTest {
         Review review = reviews.findAll().get(0);
         assertEquals(ReviewStatus.FAILED, review.getStatus());
         assertTrue(review.getErrorMessage().contains("GITHUB_PRIVATE_KEY"), review.getErrorMessage());
+    }
+
+    @Test
+    void findingsAreKeptWhenGitHubRefusesTheComments() throws Exception {
+        for (int status : new int[] {403, 422}) {
+            postStatus = status;
+            comments.deleteAll();
+            reviews.deleteAll();
+
+            deliver("sha-post-" + status);
+
+            Review review = reviews.findAll().get(0);
+            assertEquals(ReviewStatus.COMPLETE, review.getStatus());
+            assertTrue(review.getErrorMessage().contains("only shown here"), review.getErrorMessage());
+            assertEquals(2, comments.count());
+            assertTrue(comments.findAll().stream().noneMatch(c -> c.isPostedToGithub()));
+        }
+    }
+
+    @Test
+    void aQueuedReviewStopsBeforeThePaidCallWhenTheReviewerIsTurnedOff() {
+        Review queued = new Review();
+        queued.setRepoFullName("octo/mine");
+        queued.setPrNumber(3);
+        queued.setPrTitle("t");
+        queued.setHeadSha("sha-off");
+        queued.setInstallationId(42L);
+        queued = reviews.save(queued);
+        reviewer.setMain(false, "octo");
+
+        processor.process(queued.getId(), null);
+
+        Review review = reviews.findById(queued.getId()).orElseThrow();
+        assertEquals(ReviewStatus.FAILED, review.getStatus());
+        assertEquals("The reviewer was turned off before this review ran", review.getErrorMessage());
+        assertNull(bodies.get("claude"));
+        assertNull(bodies.get("github"));
     }
 
     private void deliver(String sha) throws Exception {

@@ -1,6 +1,7 @@
 package com.sean.code_review.service;
 
 import com.sean.code_review.config.AppProperties;
+import com.sean.code_review.exception.ApiException;
 import com.sean.code_review.model.entity.Review;
 import com.sean.code_review.model.entity.ReviewComment;
 import com.sean.code_review.model.entity.ReviewStatus;
@@ -10,6 +11,7 @@ import com.sean.code_review.review.ReviewModel;
 import com.sean.code_review.review.ReviewableDiff;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
@@ -31,15 +33,18 @@ public class ReviewProcessor {
     private final GitHubClient github;
     private final GitHubAppAuthService appAuth;
     private final ReviewModel model;
+    private final ReviewerSwitch reviewer;
     private final AppProperties app;
 
     public ReviewProcessor(ReviewRepository reviews, ReviewCommentRepository comments, GitHubClient github,
-                           GitHubAppAuthService appAuth, ReviewModel model, AppProperties app) {
+                           GitHubAppAuthService appAuth, ReviewModel model, ReviewerSwitch reviewer,
+                           AppProperties app) {
         this.reviews = reviews;
         this.comments = comments;
         this.github = github;
         this.appAuth = appAuth;
         this.model = model;
+        this.reviewer = reviewer;
         this.app = app;
     }
 
@@ -52,7 +57,7 @@ public class ReviewProcessor {
         try {
             run(review, resolveToken(review, userToken));
             review.setStatus(ReviewStatus.COMPLETE);
-        } catch (GitHubException | ReviewModel.ReviewModelException e) {
+        } catch (ApiException | GitHubException | ReviewModel.ReviewModelException e) {
             fail(review, e.getMessage(), e);
         } catch (Exception e) {
             fail(review, "The review could not be completed", e);
@@ -68,15 +73,30 @@ public class ReviewProcessor {
             review.setSummary(withSkipped("There is nothing to review in this change.", diff));
             return;
         }
+        // checked last, right before the paid call: the switch may have been flipped while this review was queued
+        if (!reviewer.isOnFor(review.getRepoFullName())) {
+            throw new ApiException(HttpStatus.CONFLICT, "The reviewer was turned off before this review ran");
+        }
         ReviewModel.ReviewResult result = model.review(diff.text());
         review.setSummary(withSkipped(result.summary(), diff));
 
         List<ReviewComment> found = comments.saveAll(result.findings().stream().map(f -> toComment(review, f)).toList());
-        postToGitHub(review, diff, found, token);
+        try {
+            if (!postToGitHub(review, diff, found, token)) {
+                review.setErrorMessage("GitHub did not accept the comments, so the findings are only shown here.");
+            }
+        } catch (GitHubException e) {
+            // the review itself worked (and was paid for), so keep it and say what is missing
+            log.warn("Review {} could not be posted: {}", review.getId(), e.getMessage());
+            review.setErrorMessage("The findings are only shown here. Posting them failed: " + e.getMessage());
+        }
     }
 
-    /** One review per run: findings on changed lines go inline, the rest are listed in the body. */
-    private void postToGitHub(Review review, ReviewableDiff diff, List<ReviewComment> found, String token) {
+    /**
+     * One review per run: findings on changed lines go inline, the rest are listed in the body.
+     * Returns false when GitHub rejects it.
+     */
+    private boolean postToGitHub(Review review, ReviewableDiff diff, List<ReviewComment> found, String token) {
         String repo = review.getRepoFullName();
         String header = review.getSummary() + "\n\n**" + (found.isEmpty() ? "No issues found."
                 : found.size() + (found.size() == 1 ? " issue found." : " issues found.")) + "**";
@@ -91,12 +111,17 @@ public class ReviewProcessor {
             }
         }
 
-        if (!github.createReview(repo, review.getPrNumber(), review.getHeadSha(), header + list(elsewhere), inline, token)) {
-            // the pull request moved on since the diff was read: post everything in the body instead
-            github.createReview(repo, review.getPrNumber(), review.getHeadSha(), header + list(found), List.of(), token);
+        boolean posted = github.createReview(repo, review.getPrNumber(), review.getHeadSha(),
+                header + list(elsewhere), inline, token)
+                // the pull request moved on since the diff was read: post everything in the body instead
+                || github.createReview(repo, review.getPrNumber(), review.getHeadSha(),
+                header + list(found), List.of(), token);
+        if (!posted) {
+            return false;
         }
         found.forEach(c -> c.setPostedToGithub(true));
         comments.saveAll(found);
+        return true;
     }
 
     private static String list(List<ReviewComment> items) {

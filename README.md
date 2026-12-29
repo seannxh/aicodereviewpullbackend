@@ -5,7 +5,7 @@ Spring Boot 4, Java 21, PostgreSQL.
 
 ## How it works
 1. GitHub sends a signed `pull_request` webhook.
-2. The API checks the signature, the owner allowlist, the daily limit and duplicates.
+2. The API checks the signature, the owner allowlist, the on/off switch, the daily limit and duplicates.
 3. In the background it reads the diff with the App's installation token, skips generated files and asks Claude for
    structured findings.
 4. It posts one review: findings on changed lines inline, the rest in the summary.
@@ -19,8 +19,17 @@ Spring Boot 4, Java 21, PostgreSQL.
 | GET | `/api/reviews` | reviews for repositories you can read |
 | GET | `/api/reviews/{id}` | one review with comments |
 | POST | `/api/reviews` | `{repository, prNumber}`; needs write access |
+| GET | `/api/reviewer` | on/off state, per repository, and today's usage |
+| PUT | `/api/reviewer` | `{on}`; needs an account in `ALLOWED_GITHUB_OWNERS` |
+| PUT | `/api/reviewer/repositories` | `{repository, on}`; needs write access |
 
 Sign in at `/oauth2/authorization/github`. State-changing calls send the `XSRF-TOKEN` cookie back as `X-XSRF-TOKEN`.
+
+## Turning it off
+The main switch covers every repository, and each repository also has its own. While either is off, webhooks and manual
+requests start nothing, and a review that was already queued stops before Claude is called. The state is stored in
+`reviewer_pauses` (created on startup), so it survives restarts. Pull requests opened while it is off are not reviewed
+later; start those from the dashboard. To skip a single pull request, put `[skip review]` in its title.
 
 ## Security model
 - Users only see reviews for repositories GitHub says they can read.

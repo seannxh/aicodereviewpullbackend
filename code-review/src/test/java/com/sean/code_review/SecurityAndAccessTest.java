@@ -5,6 +5,7 @@ import com.sean.code_review.repository.ReviewCommentRepository;
 import com.sean.code_review.repository.ReviewRepository;
 import com.sean.code_review.review.ReviewModel;
 import com.sean.code_review.service.GitHubClient;
+import com.sean.code_review.service.GitHubException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,6 +34,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.oauth2Login;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -57,15 +59,13 @@ class SecurityAndAccessTest {
         when(github.permissions(eq("octo/readonly"), anyString()))
                 .thenReturn(Optional.of(new GitHubClient.Permissions(true, false)));
         when(github.pullRequest(anyString(), anyInt(), anyString()))
-                .thenReturn(new GitHubClient.PullRequest("Add feature", "abc123", false));
+                .thenReturn(new GitHubClient.PullRequest("octo/mine", "Add feature", "abc123", false));
         when(github.diff(anyString(), anyInt(), any())).thenReturn("diff --git a/A.java b/A.java");
         when(model.review(anyString())).thenReturn(new ReviewModel.ReviewResult("ok", List.of()));
     }
 
     private RequestPostProcessor alice() {
-        return oauth2Login()
-                .clientRegistration(registrations.findByRegistrationId("github"))
-                .attributes(a -> a.putAll(Map.of("login", "alice", "avatar_url", "http://a/x.png")));
+        return signedIn("alice");
     }
 
     private Review saved(String repo) {
@@ -150,6 +150,103 @@ class SecurityAndAccessTest {
         mvc.perform(webhook(payload("octo/mine"))).andExpect(status().isAccepted());
 
         assertEquals("The GitHub App is not installed on this repository", reviews.findAll().get(0).getErrorMessage());
+    }
+
+    @Test
+    void turningEverythingOffStopsWebhookAndManualReviewsWithoutCallingTheModel() throws Exception {
+        mvc.perform(toggle("/api/reviewer", "octo", "{\"on\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.on").value(false))
+                .andExpect(jsonPath("$.offBy").value("octo"));
+
+        mvc.perform(webhook(payload("octo/mine"))).andExpect(status().isOk());
+        mvc.perform(request(MANUAL)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("turned off")));
+        assertEquals(0, reviews.count());
+        verify(model, never()).review(anyString());
+
+        mvc.perform(toggle("/api/reviewer", "octo", "{\"on\":true}")).andExpect(jsonPath("$.on").value(true));
+        mvc.perform(request(MANUAL)).andExpect(status().isAccepted());
+        assertEquals(1, reviews.count());
+    }
+
+    @Test
+    void onlyAnAllowedOwnerCanFlipTheMainSwitch() throws Exception {
+        mvc.perform(toggle("/api/reviewer", "alice", "{\"on\":false}")).andExpect(status().isForbidden());
+        mvc.perform(put("/api/reviewer").with(signedIn("octo")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"on\":false}")).andExpect(status().isForbidden()); // no CSRF token
+        // a body without a value must not count as "off"
+        mvc.perform(toggle("/api/reviewer", "octo", "{}")).andExpect(status().isBadRequest());
+
+        mvc.perform(get("/api/reviewer").with(alice()))
+                .andExpect(jsonPath("$.on").value(true))
+                .andExpect(jsonPath("$.canChange").value(false));
+    }
+
+    @Test
+    void oneRepositoryCanBeTurnedOffByPeopleWhoCanWriteToIt() throws Exception {
+        saved("octo/mine");
+        saved("octo/secret");
+        mvc.perform(toggle("/api/reviewer/repositories", "alice", "{\"repository\":\"octo/readonly\",\"on\":false}"))
+                .andExpect(status().isNotFound());
+
+        mvc.perform(toggle("/api/reviewer/repositories", "alice", "{\"repository\":\"Octo/Mine\",\"on\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.on").value(true))
+                .andExpect(jsonPath("$.repositories", hasSize(1))) // octo/secret is not visible to alice
+                .andExpect(jsonPath("$.repositories[0].on").value(false));
+
+        long before = reviews.count();
+        mvc.perform(webhook(payload("octo/mine"))).andExpect(status().isOk());
+        assertEquals(before, reviews.count());
+        mvc.perform(webhook(payload("octo/other"))).andExpect(status().isAccepted());
+    }
+
+    @Test
+    void aTitleCanAskToSkipTheReview() throws Exception {
+        String body = payload("octo/mine").replace("\"title\":\"t\"", "\"title\":\"Bump deps [Skip Review]\"");
+        mvc.perform(webhook(body)).andExpect(status().isOk());
+        assertEquals(0, reviews.count());
+    }
+
+    @Test
+    void askingTwiceWhileAReviewIsRunningReturnsTheSameOne() throws Exception {
+        Review running = saved("octo/mine"); // still pending
+        running.setPrNumber(7);
+        running.setHeadSha("abc123");
+        reviews.save(running);
+
+        mvc.perform(request(MANUAL)).andExpect(status().isAccepted()).andExpect(jsonPath("$.id").value(running.getId()));
+        assertEquals(1, reviews.count());
+    }
+
+    @Test
+    void aTransferredRepositoryIsCheckedUnderItsNewOwner() throws Exception {
+        when(github.pullRequest(anyString(), anyInt(), anyString()))
+                .thenReturn(new GitHubClient.PullRequest("stranger/mine", "Add feature", "abc123", false));
+        mvc.perform(request(MANUAL)).andExpect(status().isForbidden());
+        assertEquals(0, reviews.count());
+    }
+
+    @Test
+    void anExpiredGitHubTokenAsksForANewSignIn() throws Exception {
+        saved("octo/mine");
+        when(github.permissions(eq("octo/mine"), anyString())).thenThrow(new GitHubException("HTTP 401", 401));
+        mvc.perform(get("/api/reviews").with(alice())).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Sign in again")));
+    }
+
+    private static final String MANUAL = "{\"repository\":\"octo/mine\",\"prNumber\":7}";
+
+    private RequestPostProcessor signedIn(String login) {
+        return oauth2Login()
+                .clientRegistration(registrations.findByRegistrationId("github"))
+                .attributes(a -> a.putAll(Map.of("login", login, "avatar_url", "http://a/x.png")));
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder toggle(
+            String path, String login, String json) {
+        return put(path).with(signedIn(login)).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(json);
     }
 
     private static String payload(String repo) {
