@@ -187,6 +187,9 @@ class SecurityAndAccessTest {
     void oneRepositoryCanBeTurnedOffByPeopleWhoCanWriteToIt() throws Exception {
         saved("octo/mine");
         saved("octo/secret");
+        // GitHub ignores case in names, so the switch has to as well
+        when(github.permissions(eq("Octo/Mine"), anyString()))
+                .thenReturn(Optional.of(new GitHubClient.Permissions(true, true)));
         mvc.perform(toggle("/api/reviewer/repositories", "alice", "{\"repository\":\"octo/readonly\",\"on\":false}"))
                 .andExpect(status().isNotFound());
 
