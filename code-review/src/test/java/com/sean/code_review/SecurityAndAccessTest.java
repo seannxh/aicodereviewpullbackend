@@ -225,6 +225,16 @@ class SecurityAndAccessTest {
     }
 
     @Test
+    void aFinishedReviewCanBeAskedForAgain() throws Exception {
+        mvc.perform(request(MANUAL)).andExpect(status().isAccepted()).andExpect(jsonPath("$.status").value("complete"));
+        mvc.perform(request(MANUAL)).andExpect(status().isAccepted()).andExpect(jsonPath("$.status").value("complete"));
+
+        assertEquals(2, reviews.count());
+        // only the newest one holds the commit's place
+        assertEquals(1, reviews.findAll().stream().filter(r -> r.getActiveKey() != null).count());
+    }
+
+    @Test
     void aTransferredRepositoryIsCheckedUnderItsNewOwner() throws Exception {
         when(github.pullRequest(anyString(), anyInt(), anyString()))
                 .thenReturn(new GitHubClient.PullRequest("stranger/mine", "Add feature", "abc123", false));

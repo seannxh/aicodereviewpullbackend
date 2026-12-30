@@ -5,13 +5,15 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.time.Instant;
+import java.util.Locale;
 
 @Getter
 @Setter
 @Entity
 @Table(name = "reviews", indexes = {
         @Index(name = "idx_reviews_created", columnList = "created_at"),
-        @Index(name = "idx_reviews_pr", columnList = "repo_full_name, pr_number, head_sha")
+        @Index(name = "idx_reviews_pr", columnList = "repo_full_name, pr_number, head_sha"),
+        @Index(name = "uq_reviews_active_key", columnList = "active_key", unique = true)
 })
 public class Review {
 
@@ -55,4 +57,29 @@ public class Review {
 
     @Column(name = "completed_at")
     private Instant completedAt;
+
+    /**
+     * Holds this commit's one place. The unique index on it lets only one review of a commit be waiting, running or
+     * the current result. Null once a review fails or is replaced by a newer one, which frees the place.
+     */
+    @Column(name = "active_key")
+    private String activeKey;
+
+    /** While a server is running this review it keeps moving this forward. In the past means that server is gone. */
+    @Column(name = "lease_until")
+    private Instant leaseUntil;
+
+    /** Set just before Claude is called, so a review is never paid for twice. */
+    @Column(name = "model_called_at")
+    private Instant modelCalledAt;
+
+    /** Set together with the saved findings: from here on only posting to GitHub is left. */
+    @Column(name = "findings_saved_at")
+    private Instant findingsSavedAt;
+
+    /** Null when the commit is unknown, because then nothing can be called a duplicate. */
+    public static String activeKey(String repoFullName, int prNumber, String headSha) {
+        return headSha == null || headSha.isBlank() ? null
+                : repoFullName.toLowerCase(Locale.ROOT) + "#" + prNumber + "@" + headSha;
+    }
 }

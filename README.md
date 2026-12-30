@@ -8,7 +8,25 @@ Spring Boot 4, Java 21, PostgreSQL.
 2. The API checks the signature, the owner allowlist, the on/off switch, the daily limit and duplicates.
 3. In the background it reads the diff with the App's installation token, skips generated files and asks Claude for
    structured findings.
-4. It posts one review: findings on changed lines inline, the rest in the summary.
+4. It saves the findings, then posts one review: findings on changed lines inline, the rest in the summary.
+
+## Restarts and duplicates
+Waiting reviews are rows in the database, so a restart picks them up again. What happens to one that was already
+running depends on how far it got:
+
+| Stopped | What the next start does |
+|---|---|
+| Before Claude was called | runs it again |
+| While Claude was reading | marks it failed and says so. It may already be paid for, so a person decides to retry |
+| After the findings were saved | posts them without calling Claude again |
+| After posting | finds its own hidden marker on the pull request and posts nothing |
+
+A running review holds a 90 second lease that its server keeps renewing, so two servers during a deploy never take the
+same one. GitHub sign-ins are never stored: a manual review picked up after a restart uses the GitHub App's own access.
+
+`active_key` (repository, pull request and commit) has a unique index, so the database itself allows one review per
+commit. A failed review gives its key up, and so does a finished one when someone asks for a new review. The columns
+and the index are added on startup; existing rows are kept, duplicates included.
 
 ## API
 | Method | Path | Notes |
