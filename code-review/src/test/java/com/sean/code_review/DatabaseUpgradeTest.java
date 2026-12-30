@@ -67,8 +67,8 @@ class DatabaseUpgradeTest {
                         Integer.class));
 
                 String key = "octo/mine#1@new-" + start;
-                insertNew(db, "a" + start, key);
-                assertThrows(DuplicateKeyException.class, () -> insertNew(db, "b" + start, key));
+                insertNew(db, "first", key);
+                assertThrows(DuplicateKeyException.class, () -> insertNew(db, "second", key));
                 db.update("delete from reviews where active_key = ?", key);
             }
         }
