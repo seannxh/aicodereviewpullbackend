@@ -42,7 +42,8 @@ class DatabaseUpgradeTest {
 
     private static void upgrade(String url, String user, String password) throws Exception {
         try (var db = DriverManager.getConnection(url, user, password); var sql = db.createStatement()) {
-            sql.execute(OLD_TABLE);
+            // H2 can't use a hand-written check after the connection that made it closes; PostgreSQL keeps it
+            sql.execute(url.startsWith("jdbc:h2") ? OLD_TABLE.replaceFirst(" check \\(status in .*\\)\\)", "") : OLD_TABLE);
             insertOld(sql, "done-1", "sha-1", "COMPLETE");
             insertOld(sql, "done-2", "sha-1", "COMPLETE");
             insertOld(sql, "failed", "sha-1", "FAILED");

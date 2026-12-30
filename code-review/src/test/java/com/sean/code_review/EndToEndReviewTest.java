@@ -23,6 +23,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -329,7 +330,7 @@ class EndToEndReviewTest {
             for (int i = 0; i < deliveries; i++) {
                 sent.add(pool.submit(() -> {
                     go.await();
-                    deliver("sha-same");
+                    send("sha-same").andExpect(status().is2xxSuccessful()); // 202 for the first, 200 for the rest
                     return null;
                 }));
             }
@@ -387,15 +388,18 @@ class EndToEndReviewTest {
     }
 
     private void deliver(String sha) throws Exception {
+        send(sha).andExpect(status().isAccepted());
+    }
+
+    private ResultActions send(String sha) throws Exception {
         String payload = "{\"action\":\"opened\",\"number\":3,\"installation\":{\"id\":" + (tokenStatus == 200 ? 42 : 43) + "},"
                 + "\"repository\":{\"full_name\":\"octo/mine\"},"
                 + "\"pull_request\":{\"title\":\"t\",\"head\":{\"sha\":\"" + sha + "\"}}}";
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec("test-webhook-secret".getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-        mvc.perform(post("/api/webhooks/github")
+        return mvc.perform(post("/api/webhooks/github")
                         .header("X-GitHub-Event", "pull_request")
                         .header("X-Hub-Signature-256", "sha256=" + HexFormat.of().formatHex(mac.doFinal(payload.getBytes())))
-                        .content(payload))
-                .andExpect(status().isAccepted());
+                        .content(payload));
     }
 }
