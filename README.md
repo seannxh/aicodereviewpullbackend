@@ -49,8 +49,11 @@ Sign in at `/oauth2/authorization/github`. State-changing calls send the `XSRF-T
 ## Turning it off
 The main switch covers every repository, and each repository also has its own. While either is off, webhooks and manual
 requests start nothing, and a review that was already queued stops before Claude is called. The state is stored in
-`reviewer_pauses` (created on startup), so it survives restarts. Pull requests opened while it is off are not reviewed
-later; start those from the dashboard. To skip a single pull request, put `[skip review]` in its title.
+`reviewer_pauses` (created on startup), so it survives restarts. To skip a single pull request, put `[skip review]` in
+its title.
+
+A pull request that was skipped (by its title, the switch or the daily limit) is listed as skipped with the reason. It
+is never reviewed by itself later: someone starts it from the dashboard, the same way a failed review is retried.
 
 ## Security model
 - Users only see reviews for repositories GitHub says they can read.

@@ -61,7 +61,15 @@ public interface ReviewRepository extends JpaRepository<Review, String> {
     @Query("select distinct r.repoFullName from Review r order by r.repoFullName")
     List<String> findRepositoryNames();
 
-    long countByCreatedAtAfter(Instant since);
+    /** Skipped pull requests cost nothing, so they don't count. */
+    @Query("select count(r) from Review r where r.createdAt > :since and (r.skipped is null or r.skipped = false)")
+    long countStartedAfter(Instant since);
+
+    Optional<Review> findFirstByActiveKey(String activeKey);
+
+    @Modifying
+    @Query("delete from Review r where r.activeKey = :key and r.skipped = true")
+    int deleteSkipped(String key);
 
     boolean existsByRepoFullNameAndPrNumberAndHeadShaAndStatusNot(
             String repoFullName, Integer prNumber, String headSha, ReviewStatus status);

@@ -127,10 +127,11 @@ public class ReviewService {
             return Optional.empty();
         }
         if (!reviewer.isOnFor(repo)) {
-            log.info("Ignoring webhook: the reviewer is turned off");
+            recordSkip(repo, prNumber, title, headSha, "The reviewer was off when this pull request changed.");
             return Optional.empty();
         }
         if (SKIP.matcher(title).find()) {
+            recordSkip(repo, prNumber, title, headSha, "Its title asks to skip the review.");
             return Optional.empty();
         }
         if (hasReview(repo, prNumber, headSha)) {
@@ -147,7 +148,27 @@ public class ReviewService {
             throw e;
         } catch (ApiException e) {
             log.warn("Ignoring webhook: {}", e.getMessage());
+            recordSkip(repo, prNumber, title, headSha, "The daily review limit was reached.");
             return Optional.empty();
+        }
+    }
+
+    /** Shows the pull request as skipped, so someone can still ask for its review. Nothing starts by itself. */
+    private void recordSkip(String repo, int prNumber, String title, String headSha, String why) {
+        if (hasReview(repo, prNumber, headSha)) {
+            return;
+        }
+        Review skip = newReview(repo, prNumber, title, headSha);
+        skip.setActiveKey(Review.skippedKey(repo, prNumber));
+        skip.setStatus(ReviewStatus.FAILED);
+        skip.setSkipped(true);
+        skip.setErrorMessage(why);
+        skip.setCompletedAt(skip.getCreatedAt());
+        reviews.findFirstByActiveKey(skip.getActiveKey()).ifPresent(old -> skip.setId(old.getId()));
+        try {
+            reviews.saveAndFlush(skip);
+        } catch (DataIntegrityViolationException e) {
+            log.info("This pull request was marked as skipped by another delivery at the same moment");
         }
     }
 
@@ -169,6 +190,8 @@ public class ReviewService {
             if (again) {
                 reviews.releaseFinished(review.getActiveKey());
             }
+            // it is being reviewed after all
+            reviews.deleteSkipped(Review.skippedKey(review.getRepoFullName(), review.getPrNumber()));
             Review saved = reviews.saveAndFlush(review);
             queue.remember(saved.getId(), userToken);
             return saved;
@@ -176,7 +199,7 @@ public class ReviewService {
     }
 
     public long reviewsInLastDay() {
-        return reviews.countByCreatedAtAfter(Instant.now().minus(Duration.ofDays(1)));
+        return reviews.countStartedAfter(Instant.now().minus(Duration.ofDays(1)));
     }
 
     private boolean limitReached() {
