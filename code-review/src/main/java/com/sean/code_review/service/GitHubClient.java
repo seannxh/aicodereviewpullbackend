@@ -77,6 +77,20 @@ public class GitHubClient {
         }
     }
 
+    /** A file's text at one commit. Empty when it isn't there or the token can't see it. */
+    public Optional<String> file(String repo, String path, String sha, String token) {
+        HttpUrl url = HttpUrl.get(baseUrl + "/repos/" + repo + "/contents").newBuilder()
+                .addPathSegments(path)
+                .addQueryParameter("ref", sha)
+                .build();
+        Request request = builder("/", token, "application/vnd.github.raw+json").url(url).build();
+        try (Response response = http.newCall(request).execute()) {
+            return response.isSuccessful() ? Optional.of(response.body().string()) : Optional.empty();
+        } catch (IOException e) {
+            throw unreachable();
+        }
+    }
+
     /** Posts one pull request review. Returns false if GitHub rejects it as invalid (HTTP 422). */
     public boolean createReview(String repo, int number, String commitSha, String body,
                                 List<InlineComment> comments, String token) {

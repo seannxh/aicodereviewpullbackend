@@ -5,8 +5,10 @@ import com.sean.code_review.exception.ApiException;
 import com.sean.code_review.model.entity.Review;
 import com.sean.code_review.model.entity.ReviewComment;
 import com.sean.code_review.model.entity.ReviewStatus;
+import com.sean.code_review.model.entity.ReviewerRules;
 import com.sean.code_review.repository.ReviewCommentRepository;
 import com.sean.code_review.repository.ReviewRepository;
+import com.sean.code_review.repository.ReviewerRulesRepository;
 import com.sean.code_review.review.ReviewModel;
 import com.sean.code_review.review.ReviewableDiff;
 import org.slf4j.Logger;
@@ -19,14 +21,14 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 
 /** Runs one review in the background. Never logs source code or model output. */
 @Service
 public class ReviewProcessor {
 
     private static final Logger log = LoggerFactory.getLogger(ReviewProcessor.class);
-    private static final Set<String> SEVERITIES = Set.of("error", "warning", "suggestion");
+    /** Most serious first. */
+    private static final List<String> SEVERITIES = List.of("error", "warning", "suggestion");
 
     private final ReviewRepository reviews;
     private final ReviewCommentRepository comments;
@@ -34,10 +36,11 @@ public class ReviewProcessor {
     private final GitHubAppAuthService appAuth;
     private final ReviewModel model;
     private final ReviewerSwitch reviewer;
+    private final ReviewerRulesRepository rules;
     private final AppProperties app;
 
     public ReviewProcessor(ReviewRepository reviews, ReviewCommentRepository comments, GitHubClient github,
-                           GitHubAppAuthService appAuth, ReviewModel model, ReviewerSwitch reviewer,
+                           GitHubAppAuthService appAuth, ReviewModel model, ReviewerSwitch reviewer, ReviewerRulesRepository rules,
                            AppProperties app) {
         this.reviews = reviews;
         this.comments = comments;
@@ -45,6 +48,7 @@ public class ReviewProcessor {
         this.appAuth = appAuth;
         this.model = model;
         this.reviewer = reviewer;
+        this.rules = rules;
         this.app = app;
     }
 
@@ -77,10 +81,13 @@ public class ReviewProcessor {
         if (!reviewer.isOnFor(review.getRepoFullName())) {
             throw new ApiException(HttpStatus.CONFLICT, "The reviewer was turned off before this review ran");
         }
-        ReviewModel.ReviewResult result = model.review(diff.text());
+        ReviewerRules wanted = rules.findById(ReviewerRules.ID).orElseGet(ReviewerRules::new);
+        ReviewModel.ReviewResult result = model.review(diff.text(), wanted.getInstructions());
         review.setSummary(withSkipped(result.summary(), diff));
 
-        List<ReviewComment> found = comments.saveAll(result.findings().stream().map(f -> toComment(review, f)).toList());
+        List<ReviewComment> found = comments.saveAll(result.findings().stream().map(f -> toComment(review, f))
+                .filter(c -> SEVERITIES.indexOf(c.getSeverity()) <= SEVERITIES.indexOf(wanted.getMinSeverity()))
+                .toList());
         try {
             if (!postToGitHub(review, diff, found, token)) {
                 review.setErrorMessage("GitHub did not accept the comments, so the findings are only shown here.");

@@ -18,9 +18,12 @@ Spring Boot 4, Java 21, PostgreSQL.
 | POST | `/api/auth/logout` | CSRF protected |
 | GET | `/api/reviews` | reviews for repositories you can read |
 | GET | `/api/reviews/{id}` | one review with comments |
+| GET | `/api/reviews/{id}/code` | lines around each finding, read live from GitHub and never stored |
+| PUT | `/api/reviews/{id}/comments/{commentId}` | `{resolution}`: open, fixed or dismissed; needs write access |
 | POST | `/api/reviews` | `{repository, prNumber}`; needs write access |
 | GET | `/api/reviewer` | on/off state, per repository, and today's usage |
 | PUT | `/api/reviewer` | `{on}`; needs an account in `ALLOWED_GITHUB_OWNERS` |
+| GET, PUT | `/api/reviewer/rules` | `{instructions, minSeverity}` added to every review; owner only |
 | PUT | `/api/reviewer/repositories` | `{repository, on}`; needs write access |
 
 Sign in at `/oauth2/authorization/github`. State-changing calls send the `XSRF-TOKEN` cookie back as `X-XSRF-TOKEN`.

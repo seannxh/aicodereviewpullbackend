@@ -24,11 +24,11 @@ public record ReviewDto(
         Counts counts,
         List<CommentDto> comments) {
 
-    public record Counts(long error, long warning, long suggestion) {
+    public record Counts(long error, long warning, long suggestion, long resolved) {
     }
 
     public record CommentDto(String id, String filePath, Integer lineNumber, String severity, String comment,
-                             String suggestion, boolean postedToGithub) {
+                             String suggestion, boolean postedToGithub, String resolution) {
     }
 
     /** @param includeComments false for list views, which only need the counts */
@@ -38,10 +38,11 @@ public record ReviewDto(
                 "https://github.com/" + r.getRepoFullName() + "/pull/" + r.getPrNumber(),
                 r.getHeadSha(), r.getRequestedBy(),
                 r.getStatus(), r.getSummary(), r.getErrorMessage(), r.getCreatedAt(), r.getCompletedAt(),
-                new Counts(count(comments, "error"), count(comments, "warning"), count(comments, "suggestion")),
+                new Counts(count(comments, "error"), count(comments, "warning"), count(comments, "suggestion"),
+                        comments.stream().filter(c -> c.getResolution() != null).count()),
                 includeComments
                         ? comments.stream().map(c -> new CommentDto(c.getId(), c.getFilePath(), c.getLineNumber(),
-                                c.getSeverity(), c.getComment(), c.getSuggestion(), c.isPostedToGithub())).toList()
+                                c.getSeverity(), c.getComment(), c.getSuggestion(), c.isPostedToGithub(), c.getResolution())).toList()
                         : null);
     }
 

@@ -34,6 +34,10 @@ public class ReviewComment {
     @Column(name = "suggestion", columnDefinition = "TEXT")
     private String suggestion;
 
+    /** "fixed" or "dismissed" once someone has dealt with it; null while open. */
+    @Column(name = "resolution", length = 16)
+    private String resolution;
+
     @Column(name = "posted_to_github", nullable = false)
     private boolean postedToGithub;
 }
