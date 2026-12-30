@@ -32,7 +32,7 @@ public class CodeSnippets {
         Map<String, Snippet> snippets = new LinkedHashMap<>();
         for (ReviewComment c : comments) {
             String path = c.getFilePath();
-            if (c.getLineNumber() == null || !isPlainPath(path) || (files.size() >= MAX_FILES && !files.containsKey(path))) {
+            if (c.getLineNumber() == null || c.getLineNumber() < 1 || !isPlainPath(path) || (files.size() >= MAX_FILES && !files.containsKey(path))) {
                 continue;
             }
             files.computeIfAbsent(path, p -> read(review, p, token))
