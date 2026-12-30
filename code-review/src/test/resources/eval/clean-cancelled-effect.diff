@@ -1,0 +1,24 @@
+diff --git a/src/useOrder.ts b/src/useOrder.ts
+--- a/src/useOrder.ts
++++ b/src/useOrder.ts
+@@ -1,3 +1,19 @@
++import { useEffect, useState } from "react";
++import { fetchOrder, type Order } from "./api";
++
+ export function useOrder(id: string) {
+-  return null;
++  const [order, setOrder] = useState<Order | null>(null);
++  const [failed, setFailed] = useState(false);
++  useEffect(() => {
++    let current = true;
++    setOrder(null);
++    setFailed(false);
++    fetchOrder(id)
++      .then((found) => current && setOrder(found))
++      .catch(() => current && setFailed(true));
++    return () => {
++      current = false;
++    };
++  }, [id]);
++  return { order, failed };
+ }

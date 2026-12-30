@@ -1,0 +1,17 @@
+diff --git a/src/PaymentJob.java b/src/PaymentJob.java
+--- a/src/PaymentJob.java
++++ b/src/PaymentJob.java
+@@ -1,8 +1,12 @@
+ class PaymentJob {
+     void run(List<Payment> payments) {
+         for (Payment payment : payments) {
+-            gateway.send(payment);
++            try {
++                gateway.send(payment);
++            } catch (GatewayException e) {
++                // keep going with the next one
++            }
+             payment.markPaid();
+         }
+     }
+ }

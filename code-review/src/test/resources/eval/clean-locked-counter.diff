@@ -1,0 +1,15 @@
+diff --git a/src/Counter.java b/src/Counter.java
+--- a/src/Counter.java
++++ b/src/Counter.java
+@@ -3,5 +3,11 @@
+ 
+     synchronized void add() {
+         count++;
+     }
++
++    synchronized int takeAll() {
++        int taken = count;
++        count = 0;
++        return taken;
++    }
+ }

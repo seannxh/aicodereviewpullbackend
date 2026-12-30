@@ -1,0 +1,19 @@
+diff --git a/src/Wallet.java b/src/Wallet.java
+--- a/src/Wallet.java
++++ b/src/Wallet.java
+@@ -1,10 +1,11 @@
++/** Shared by all request threads. */
+ class Wallet {
+-    private long balance;
++    private final AtomicLong balance = new AtomicLong();
+ 
+-    synchronized void withdraw(long amount) {
+-        if (balance < amount) {
++    void withdraw(long amount) {
++        if (balance.get() < amount) {
+             throw new IllegalStateException("Not enough money");
+         }
+-        balance -= amount;
++        balance.addAndGet(-amount);
+     }
+ }

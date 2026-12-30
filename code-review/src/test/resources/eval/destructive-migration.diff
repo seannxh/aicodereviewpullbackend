@@ -1,0 +1,9 @@
+diff --git a/db/V12__rename_phone.sql b/db/V12__rename_phone.sql
+--- a/db/V12__rename_phone.sql
++++ b/db/V12__rename_phone.sql
+@@ -1,2 +1,3 @@
+--- V12
+-select 1;
++-- V12: call it mobile instead of phone, keeping everyone's number
++alter table customers drop column phone;
++alter table customers add column mobile varchar(32);

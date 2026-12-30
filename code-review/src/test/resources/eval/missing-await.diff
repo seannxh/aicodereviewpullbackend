@@ -1,0 +1,11 @@
+diff --git a/src/checkout.ts b/src/checkout.ts
+--- a/src/checkout.ts
++++ b/src/checkout.ts
+@@ -1,5 +1,6 @@
+ export async function checkout(cart: Cart) {
+   const order = await createOrder(cart);
+-  await chargeCard(order);
++  chargeCard(order);
++  await sendReceipt(order);
+   return order.id;
+ }

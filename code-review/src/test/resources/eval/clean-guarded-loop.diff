@@ -1,0 +1,9 @@
+diff --git a/app/pages.py b/app/pages.py
+--- a/app/pages.py
++++ b/app/pages.py
+@@ -1,2 +1,4 @@
+ def pages(items, size):
+-    raise NotImplementedError
++    if size < 1:
++        raise ValueError("size must be at least 1")
++    return [items[i:i + size] for i in range(0, len(items), size)]

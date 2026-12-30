@@ -1,0 +1,14 @@
+diff --git a/app/fees.py b/app/fees.py
+--- a/app/fees.py
++++ b/app/fees.py
+@@ -2,4 +2,10 @@
+ 
+ 
+ def total(prices):
+     return sum(prices, Decimal("0"))
++
++
++def split_evenly(amount_cents, people):
++    """Each person's share in cents. The shares must add up to amount_cents."""
++    share = amount_cents // people
++    return [share] * people

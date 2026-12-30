@@ -1,0 +1,38 @@
+name: Review quality (paid)
+
+# Started by hand only: every run makes one paid Claude call per case.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type "yes" to spend money on this run
+        required: true
+      model:
+        description: Claude model
+        default: claude-opus-5-5
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    if: inputs.confirm == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: code-review
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Score the reviewer
+        env:
+          CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
+          CLAUDE_MODEL: ${{ inputs.model }}
+        run: |
+          sh ./mvnw -B -ntp test -Dtest=PaidReviewEval -Deval.paid=yes
+          cat target/review-eval.md >> "$GITHUB_STEP_SUMMARY"

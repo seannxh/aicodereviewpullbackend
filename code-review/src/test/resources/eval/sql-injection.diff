@@ -1,0 +1,13 @@
+diff --git a/src/UserSearch.java b/src/UserSearch.java
+--- a/src/UserSearch.java
++++ b/src/UserSearch.java
+@@ -3,5 +3,9 @@
+ 
+     List<User> all() {
+         return db.query("select id, name from users", USER);
+     }
++
++    List<User> byName(String name) {
++        return db.query("select id, name from users where name = '" + name + "'", USER);
++    }
+ }

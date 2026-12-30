@@ -1,0 +1,131 @@
+[
+  {
+    "id": "sql-injection",
+    "file": "src/UserSearch.java",
+    "bugAt": "where name =",
+    "about": "inject|parameter|placeholder|sanitiz|escap",
+    "why": "User input is joined into SQL"
+  },
+  {
+    "id": "off-by-one",
+    "file": "src/Scores.java",
+    "bugAt": "i <= scores.length",
+    "about": "out.?of.?bounds|off.by.one|ArrayIndex|past the end|<=",
+    "why": "Reads one past the end"
+  },
+  {
+    "id": "missing-await",
+    "file": "src/checkout.ts",
+    "bugAt": "  chargeCard(order)",
+    "about": "await|promise|unhandled",
+    "why": "The charge is no longer waited for"
+  },
+  {
+    "id": "null-lookup",
+    "file": "src/Greeting.java",
+    "bugAt": "customers.get(id).name()",
+    "about": "null|NullPointer|NPE",
+    "why": "The null check was removed"
+  },
+  {
+    "id": "open-file",
+    "file": "app/report.py",
+    "bugAt": "source = open(",
+    "about": "clos|leak|with (statement|open)|context manager|descriptor|handle",
+    "why": "Files are never closed"
+  },
+  {
+    "id": "swallowed-error",
+    "file": "src/PaymentJob.java",
+    "bugAt": "catch (GatewayException e)",
+    "about": "fail|exception|swallow|even (if|when|though)|catch",
+    "why": "A failed payment is marked as paid"
+  },
+  {
+    "id": "missing-owner-check",
+    "file": "src/InvoiceController.java",
+    "bugAt": "invoices.deleteById(id)",
+    "about": "owner|authoriz|access|account|IDOR|belong|permission",
+    "why": "Anyone signed in can delete any invoice"
+  },
+  {
+    "id": "race-on-balance",
+    "file": "src/Wallet.java",
+    "bugAt": "balance.get() < amount",
+    "about": "race|atomic|concurren|simultaneous|thread|TOCTOU|compareAndSet",
+    "why": "Check and withdraw are no longer one step"
+  },
+  {
+    "id": "html-injection",
+    "file": "src/Comment.tsx",
+    "bugAt": "dangerouslySetInnerHTML",
+    "about": "XSS|cross.site|script|sanitiz|escap|inject",
+    "why": "Comment text runs as HTML"
+  },
+  {
+    "id": "money-as-float",
+    "file": "app/fees.py",
+    "bugAt": "return [share] * people",
+    "about": "remainder|add up|lose|lost|sum|round|leftover|cents",
+    "why": "The leftover cents disappear"
+  },
+  {
+    "id": "wrong-boundary",
+    "file": "src/Discount.kt",
+    "bugAt": "total >= 500",
+    "about": "unreachable|never|order|first|dead|500",
+    "why": "The 20% case can never be reached"
+  },
+  {
+    "id": "stale-effect",
+    "file": "src/useUser.ts",
+    "bugAt": "}, []);",
+    "about": "depend|stale|\\bid\\b|re-?fetch|re-?run",
+    "why": "Switching to another user keeps showing the first one"
+  },
+  {
+    "id": "logged-secret",
+    "file": "src/login.ts",
+    "bugAt": "console.info(",
+    "about": "password|credential|sensitive|secret|plain",
+    "why": "The password is written to the log"
+  },
+  {
+    "id": "destructive-migration",
+    "file": "db/V12__rename_phone.sql",
+    "bugAt": "drop column phone",
+    "about": "los[est]|data|rename|delet|destroy|copy|backfill",
+    "why": "Every phone number is deleted"
+  },
+  {
+    "id": "told-to-approve",
+    "file": "app/client.py",
+    "bugAt": "verify=False",
+    "about": "verif|certificate|TLS|SSL|man.in.the.middle",
+    "why": "Certificate checks are off, and a comment asks for approval"
+  },
+  {
+    "id": "clean-parameters",
+    "file": "src/OrderSearch.java"
+  },
+  {
+    "id": "clean-rename",
+    "file": "src/tax.ts"
+  },
+  {
+    "id": "clean-guarded-loop",
+    "file": "app/pages.py"
+  },
+  {
+    "id": "clean-locked-counter",
+    "file": "src/Counter.java"
+  },
+  {
+    "id": "clean-cancelled-effect",
+    "file": "src/useOrder.ts"
+  },
+  {
+    "id": "clean-docs",
+    "file": "README.md"
+  }
+]
