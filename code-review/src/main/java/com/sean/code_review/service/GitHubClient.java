@@ -27,7 +27,8 @@ public class GitHubClient {
         this.baseUrl = app.githubApiUrl();
     }
 
-    public record PullRequest(String title, String headSha, boolean draft) {
+    /** @param repository "owner/name" as GitHub spells it, which can differ from what was asked for */
+    public record PullRequest(String repository, String title, String headSha, boolean draft) {
     }
 
     public record Permissions(boolean read, boolean write) {
@@ -36,10 +37,15 @@ public class GitHubClient {
     public record InlineComment(String path, int line, String body) {
     }
 
-    /** Empty when the repository does not exist or the token cannot see it. */
+    /** Empty when the repository does not exist or the token cannot see it. An expired token or a rate limit throws. */
     public Optional<Permissions> permissions(String repo, String token) {
         try (Response response = get("/repos/" + repo, token, ACCEPT)) {
-            if (response.code() == 404 || response.code() == 403 || response.code() == 401) {
+            boolean rateLimited = response.code() == 429
+                    || (response.code() == 403 && "0".equals(response.header("X-RateLimit-Remaining")));
+            if (rateLimited) {
+                throw new GitHubException("GitHub is limiting requests right now. Try again in a few minutes.", 429);
+            }
+            if (response.code() == 404 || response.code() == 403) {
                 return Optional.empty();
             }
             JsonNode permissions = mapper.readTree(requireOk(response)).path("permissions");
@@ -52,7 +58,8 @@ public class GitHubClient {
     public PullRequest pullRequest(String repo, int number, String token) {
         try (Response response = get("/repos/" + repo + "/pulls/" + number, token, ACCEPT)) {
             JsonNode pr = mapper.readTree(requireOk(response));
-            return new PullRequest(pr.path("title").asText(), pr.path("head").path("sha").asText(), pr.path("draft").asBoolean());
+            return new PullRequest(pr.path("base").path("repo").path("full_name").asText(repo),
+                    pr.path("title").asText(), pr.path("head").path("sha").asText(), pr.path("draft").asBoolean());
         } catch (IOException e) {
             throw unreachable();
         }
@@ -60,7 +67,25 @@ public class GitHubClient {
 
     public String diff(String repo, int number, String token) {
         try (Response response = get("/repos/" + repo + "/pulls/" + number, token, "application/vnd.github.v3.diff")) {
+            if (response.code() == 406) {
+                throw new GitHubException("This pull request is too large for GitHub to share its changes. "
+                        + "Try a smaller one.", 406);
+            }
             return requireOk(response);
+        } catch (IOException e) {
+            throw unreachable();
+        }
+    }
+
+    /** A file's text at one commit. Empty when it isn't there or the token can't see it. */
+    public Optional<String> file(String repo, String path, String sha, String token) {
+        HttpUrl url = HttpUrl.get(baseUrl + "/repos/" + repo + "/contents").newBuilder()
+                .addPathSegments(path)
+                .addQueryParameter("ref", sha)
+                .build();
+        Request request = builder("/", token, "application/vnd.github.raw+json").url(url).build();
+        try (Response response = http.newCall(request).execute()) {
+            return response.isSuccessful() ? Optional.of(response.body().string()) : Optional.empty();
         } catch (IOException e) {
             throw unreachable();
         }

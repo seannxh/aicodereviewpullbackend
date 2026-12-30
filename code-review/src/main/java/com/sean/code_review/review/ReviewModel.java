@@ -5,7 +5,8 @@ import java.util.List;
 /** The language model that reads a diff and reports findings. */
 public interface ReviewModel {
 
-    ReviewResult review(String diff);
+    /** @param instructions extra guidance from the reviewer's owner; may be blank */
+    ReviewResult review(String diff, String instructions);
 
     record ReviewResult(String summary, List<Finding> findings) {
     }

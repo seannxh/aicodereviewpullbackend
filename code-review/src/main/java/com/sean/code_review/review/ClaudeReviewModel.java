@@ -71,13 +71,15 @@ public class ClaudeReviewModel implements ReviewModel {
     }
 
     @Override
-    public ReviewResult review(String diff) {
+    public ReviewResult review(String diff, String instructions) {
         var builder = MessageCreateParams.builder()
                 .model(model)
                 .maxTokens(16000L)
-                .system(SYSTEM)
+                .system(instructions.isBlank() ? SYSTEM
+                        : SYSTEM + "\n\nGuidance from the team that owns this reviewer:\n" + instructions)
                 .outputConfig(Output.class)
-                .addUserMessage("<diff>\n" + diff + "\n</diff>");
+                // a change that contains the closing tag must not be able to end the block early
+                .addUserMessage("<diff>\n" + diff.replace("</diff>", "<\\/diff>") + "\n</diff>");
         if (supportsServerFallback(model)) {
             // if a safety classifier declines the request, the API retries it on a suitable model
             builder.putAdditionalHeader("anthropic-beta", "server-side-fallback-2026-07-01")
