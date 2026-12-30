@@ -169,7 +169,7 @@ class SecurityAndAccessTest {
 
         mvc.perform(toggle("/api/reviewer", "octo", "{\"on\":true}")).andExpect(jsonPath("$.on").value(true));
         mvc.perform(request(MANUAL)).andExpect(status().isAccepted());
-        assertEquals(1, reviews.count());
+        assertEquals(2, reviews.count()); // the skipped one was another pull request, so it stays listed
     }
 
     @Test
