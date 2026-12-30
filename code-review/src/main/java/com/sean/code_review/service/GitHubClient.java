@@ -117,6 +117,28 @@ public class GitHubClient {
         }
     }
 
+    /** True when one of the pull request's reviews contains this text. */
+    public boolean hasReviewContaining(String repo, int number, String text, String token) {
+        try {
+            for (int page = 1; ; page++) {
+                String path = "/repos/" + repo + "/pulls/" + number + "/reviews?per_page=100&page=" + page;
+                try (Response response = get(path, token, ACCEPT)) {
+                    JsonNode found = mapper.readTree(requireOk(response));
+                    for (JsonNode review : found) {
+                        if (review.path("body").asText().contains(text)) {
+                            return true;
+                        }
+                    }
+                    if (found.size() < 100) {
+                        return false;
+                    }
+                }
+            }
+        } catch (IOException e) {
+            throw unreachable();
+        }
+    }
+
     private Response get(String path, String token, String accept) throws IOException {
         return http.newCall(builder(path, token, accept).build()).execute();
     }

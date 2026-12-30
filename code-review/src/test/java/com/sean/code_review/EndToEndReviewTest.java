@@ -1,10 +1,12 @@
 package com.sean.code_review;
 
 import com.sean.code_review.model.entity.Review;
+import com.sean.code_review.model.entity.ReviewComment;
 import com.sean.code_review.model.entity.ReviewStatus;
 import com.sean.code_review.repository.ReviewCommentRepository;
 import com.sean.code_review.repository.ReviewRepository;
 import com.sean.code_review.service.ReviewProcessor;
+import com.sean.code_review.service.ReviewQueue;
 import com.sean.code_review.service.ReviewerSwitch;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
@@ -15,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -26,8 +29,13 @@ import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPairGenerator;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -45,6 +53,10 @@ class EndToEndReviewTest {
     static volatile String stopReason = "end_turn";
     static volatile int tokenStatus = 200;
     static volatile int postStatus = 200;
+    /** The reviews GitHub already has on the pull request. */
+    static volatile String onGitHub = "[]";
+    static final AtomicInteger paidCalls = new AtomicInteger();
+    static final AtomicInteger posts = new AtomicInteger();
 
     static final String DIFF = """
             diff --git a/A.java b/A.java
@@ -68,12 +80,17 @@ class EndToEndReviewTest {
                 if (path.endsWith("/access_tokens")) {
                     return json("{\"token\":\"installation-token\"}").setResponseCode(tokenStatus);
                 }
+                if (path.contains("/reviews?")) {
+                    return json(onGitHub);
+                }
                 if (path.endsWith("/reviews")) {
+                    posts.incrementAndGet();
                     bodies.put("github", request.getBody().readUtf8());
                     headers.put("github", request.getHeader("Authorization"));
                     return json("{}").setResponseCode(postStatus);
                 }
                 if (path.endsWith("/v1/messages")) {
+                    paidCalls.incrementAndGet();
                     bodies.put("claude", request.getBody().readUtf8());
                     headers.put("claude", request.getHeader("anthropic-beta"));
                     String text = MODEL_JSON.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
@@ -117,6 +134,7 @@ class EndToEndReviewTest {
     @Autowired ReviewCommentRepository comments;
     @Autowired ReviewerSwitch reviewer;
     @Autowired ReviewProcessor processor;
+    @Autowired ReviewQueue queue;
 
     @BeforeEach
     void reset() {
@@ -124,6 +142,9 @@ class EndToEndReviewTest {
         stopReason = "end_turn";
         tokenStatus = 200;
         postStatus = 200;
+        onGitHub = "[]";
+        paidCalls.set(0);
+        posts.set(0);
         reviewer.setMain(true, "octo");
         comments.deleteAll();
         reviews.deleteAll();
@@ -211,6 +232,158 @@ class EndToEndReviewTest {
         assertEquals("The reviewer was turned off before this review ran", review.getErrorMessage());
         assertNull(bodies.get("claude"));
         assertNull(bodies.get("github"));
+    }
+
+    @Test
+    void aWaitingReviewRunsAfterARestart() {
+        Review waiting = leftBehind(ReviewStatus.PENDING, r -> { });
+
+        queue.onStart();
+
+        assertEquals(ReviewStatus.COMPLETE, reload(waiting).getStatus());
+        assertEquals(1, paidCalls.get());
+        assertEquals(1, posts.get());
+    }
+
+    @Test
+    void aReviewCutShortBeforeThePaidCallRunsAgain() {
+        Review cut = leftBehind(ReviewStatus.PROCESSING, r -> { });
+
+        queue.onStart();
+
+        assertEquals(ReviewStatus.COMPLETE, reload(cut).getStatus());
+        assertEquals(1, paidCalls.get());
+        assertEquals(1, posts.get());
+    }
+
+    @Test
+    void aReviewCutShortDuringThePaidCallIsNotPaidForAgainUntilSomeoneAsks() throws Exception {
+        Review cut = leftBehind(ReviewStatus.PROCESSING, r -> r.setModelCalledAt(Instant.now()));
+
+        queue.onStart();
+
+        assertEquals(ReviewStatus.FAILED, reload(cut).getStatus());
+        assertTrue(reload(cut).getErrorMessage().contains("don't pay twice"));
+        assertEquals(0, paidCalls.get());
+        assertEquals(0, posts.get());
+
+        deliver("sha-cut"); // the same commit can be tried again
+        assertEquals(2, reviews.count());
+        assertEquals(1, paidCalls.get());
+    }
+
+    @Test
+    void aReviewCutShortBeforePostingIsPostedWithoutPayingAgain() {
+        Review cut = leftBehind(ReviewStatus.PROCESSING, this::alreadyRead);
+        finding(cut);
+
+        queue.onStart();
+
+        assertEquals(ReviewStatus.COMPLETE, reload(cut).getStatus());
+        assertEquals(0, paidCalls.get());
+        assertEquals(1, posts.get());
+        assertTrue(bodies.get("github").contains("Saved earlier"));
+        assertTrue(comments.findAll().get(0).isPostedToGithub());
+    }
+
+    @Test
+    void aReviewCutShortRightAfterPostingIsNotPostedTwice() throws Exception {
+        deliver("sha-cut");
+        String marker = new com.fasterxml.jackson.databind.ObjectMapper().readTree(bodies.get("github")).path("body").asText();
+        Review cut = reviews.findAll().get(0);
+        assertTrue(marker.contains(cut.getId()));
+        // back to how it looked the moment before the result was recorded
+        cut.setStatus(ReviewStatus.PROCESSING);
+        cut.setLeaseUntil(Instant.now().minusSeconds(5));
+        reviews.save(cut);
+        comments.findAll().forEach(c -> {
+            c.setPostedToGithub(false);
+            comments.save(c);
+        });
+        onGitHub = "[{\"body\":\"someone else\"},{\"body\":\"<!-- review " + cut.getId() + " -->\"}]";
+
+        queue.onStart();
+
+        assertEquals(ReviewStatus.COMPLETE, reload(cut).getStatus());
+        assertEquals(1, paidCalls.get());
+        assertEquals(1, posts.get());
+        assertTrue(comments.findAll().stream().allMatch(ReviewComment::isPostedToGithub));
+    }
+
+    @Test
+    void aReviewAnotherServerIsStillRunningIsLeftAlone() {
+        Review busy = leftBehind(ReviewStatus.PROCESSING, r -> r.setLeaseUntil(Instant.now().plusSeconds(60)));
+
+        queue.onStart();
+
+        assertEquals(ReviewStatus.PROCESSING, reload(busy).getStatus());
+        assertEquals(0, paidCalls.get());
+    }
+
+    @Test
+    void onlyOneOfManyDeliveriesAtTheSameMomentStartsAReview() throws Exception {
+        int deliveries = 8;
+        CountDownLatch go = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(deliveries)) {
+            List<Future<?>> sent = new ArrayList<>();
+            for (int i = 0; i < deliveries; i++) {
+                sent.add(pool.submit(() -> {
+                    go.await();
+                    deliver("sha-same");
+                    return null;
+                }));
+            }
+            go.countDown();
+            for (Future<?> f : sent) {
+                f.get();
+            }
+        }
+
+        assertEquals(1, reviews.count());
+        assertEquals(1, paidCalls.get());
+        assertEquals(1, posts.get());
+    }
+
+    @Test
+    void theDatabaseItselfRefusesASecondReviewOfACommit() {
+        leftBehind(ReviewStatus.PENDING, r -> { });
+
+        assertThrows(DataIntegrityViolationException.class, () -> leftBehind(ReviewStatus.PENDING, r -> { }));
+    }
+
+    /** A review as a stopped server would have left it. */
+    private Review leftBehind(ReviewStatus status, java.util.function.Consumer<Review> change) {
+        Review r = new Review();
+        r.setRepoFullName("octo/mine");
+        r.setPrNumber(3);
+        r.setPrTitle("t");
+        r.setHeadSha("sha-cut");
+        r.setInstallationId(42L);
+        r.setStatus(status);
+        r.setActiveKey(Review.activeKey("octo/mine", 3, "sha-cut"));
+        r.setLeaseUntil(status == ReviewStatus.PROCESSING ? Instant.now().minusSeconds(5) : null);
+        change.accept(r);
+        return reviews.saveAndFlush(r);
+    }
+
+    private void alreadyRead(Review r) {
+        r.setModelCalledAt(Instant.now());
+        r.setFindingsSavedAt(Instant.now());
+        r.setSummary("Read before the restart.");
+    }
+
+    private void finding(Review review) {
+        ReviewComment c = new ReviewComment();
+        c.setReview(review);
+        c.setFilePath("A.java");
+        c.setLineNumber(2);
+        c.setSeverity("error");
+        c.setComment("Saved earlier");
+        comments.save(c);
+    }
+
+    private Review reload(Review r) {
+        return reviews.findById(r.getId()).orElseThrow();
     }
 
     private void deliver(String sha) throws Exception {

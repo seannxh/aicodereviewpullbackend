@@ -14,21 +14,27 @@ import com.sean.code_review.review.ReviewableDiff;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** Runs one review in the background. Never logs source code or model output. */
+/**
+ * Runs one review, and picks it up again at the right step if a restart cut it short. Never logs source code or
+ * model output.
+ */
 @Service
 public class ReviewProcessor {
 
     private static final Logger log = LoggerFactory.getLogger(ReviewProcessor.class);
     /** Most serious first. */
     private static final List<String> SEVERITIES = List.of("error", "warning", "suggestion");
+    /** How long a review stays with a server that stopped responding. {@link ReviewQueue} renews it well before. */
+    static final Duration LEASE = Duration.ofSeconds(90);
 
     private final ReviewRepository reviews;
     private final ReviewCommentRepository comments;
@@ -38,10 +44,11 @@ public class ReviewProcessor {
     private final ReviewerSwitch reviewer;
     private final ReviewerRulesRepository rules;
     private final AppProperties app;
+    private final TransactionTemplate transaction;
 
     public ReviewProcessor(ReviewRepository reviews, ReviewCommentRepository comments, GitHubClient github,
                            GitHubAppAuthService appAuth, ReviewModel model, ReviewerSwitch reviewer, ReviewerRulesRepository rules,
-                           AppProperties app) {
+                           AppProperties app, TransactionTemplate transaction) {
         this.reviews = reviews;
         this.comments = comments;
         this.github = github;
@@ -50,22 +57,31 @@ public class ReviewProcessor {
         this.reviewer = reviewer;
         this.rules = rules;
         this.app = app;
+        this.transaction = transaction;
     }
 
     /** @param userToken the requester's own GitHub token for manual reviews; null for webhooks */
-    @Async("reviewExecutor")
     public void process(String reviewId, String userToken) {
+        if (reviews.claim(reviewId, Instant.now().plus(LEASE)) == 0) {
+            return; // another worker has it
+        }
         Review review = reviews.findById(reviewId).orElseThrow();
-        review.setStatus(ReviewStatus.PROCESSING);
-        review = reviews.save(review);
         try {
-            run(review, resolveToken(review, userToken));
+            if (review.getFindingsSavedAt() == null) {
+                run(review, resolveToken(review, userToken));
+            } else {
+                finishPosting(review, userToken);
+            }
             review.setStatus(ReviewStatus.COMPLETE);
+        } catch (AlreadyPaidException e) {
+            log.warn("Review {} is being run elsewhere, so it stops here", reviewId);
+            return;
         } catch (ApiException | GitHubException | ReviewModel.ReviewModelException e) {
             fail(review, e.getMessage(), e);
         } catch (Exception e) {
             fail(review, "The review could not be completed", e);
         }
+        review.setLeaseUntil(null);
         review.setCompletedAt(Instant.now());
         reviews.save(review);
     }
@@ -82,12 +98,47 @@ public class ReviewProcessor {
             throw new ApiException(HttpStatus.CONFLICT, "The reviewer was turned off before this review ran");
         }
         ReviewerRules wanted = rules.findById(ReviewerRules.ID).orElseGet(ReviewerRules::new);
+        Instant now = Instant.now();
+        if (reviews.allowPaidCall(review.getId(), now) == 0) {
+            throw new AlreadyPaidException();
+        }
+        review.setModelCalledAt(now);
         ReviewModel.ReviewResult result = model.review(diff.text(), wanted.getInstructions());
-        review.setSummary(withSkipped(result.summary(), diff));
 
-        List<ReviewComment> found = comments.saveAll(result.findings().stream().map(f -> toComment(review, f))
-                .filter(c -> SEVERITIES.indexOf(c.getSeverity()) <= SEVERITIES.indexOf(wanted.getMinSeverity()))
-                .toList());
+        // everything that was paid for is saved in one step, before anything is posted
+        review.setSummary(withSkipped(result.summary(), diff));
+        review.setFindingsSavedAt(Instant.now());
+        review.setLeaseUntil(Instant.now().plus(LEASE));
+        List<ReviewComment> found = transaction.execute(status -> {
+            reviews.save(review);
+            return comments.saveAll(result.findings().stream().map(f -> toComment(review, f))
+                    .filter(c -> SEVERITIES.indexOf(c.getSeverity()) <= SEVERITIES.indexOf(wanted.getMinSeverity()))
+                    .toList());
+        });
+        post(review, diff, found, token);
+    }
+
+    /** Claude already read this change before a restart, so only what is missing on GitHub is done. */
+    private void finishPosting(Review review, String userToken) {
+        try {
+            if (!reviewer.isOnFor(review.getRepoFullName())) {
+                review.setErrorMessage("The reviewer was turned off, so the findings are only shown here.");
+                return;
+            }
+            String token = resolveToken(review, userToken);
+            List<ReviewComment> found = comments.findByReviewIdOrderByFilePathAscLineNumberAsc(review.getId());
+            if (github.hasReviewContaining(review.getRepoFullName(), review.getPrNumber(), marker(review), token)) {
+                markPosted(found);
+                return;
+            }
+            String raw = github.diff(review.getRepoFullName(), review.getPrNumber(), token);
+            post(review, ReviewableDiff.parse(raw == null ? "" : raw, app.maxDiffChars()), found, token);
+        } catch (GitHubException e) {
+            review.setErrorMessage("The findings are only shown here. Posting them failed: " + e.getMessage());
+        }
+    }
+
+    private void post(Review review, ReviewableDiff diff, List<ReviewComment> found, String token) {
         try {
             if (!postToGitHub(review, diff, found, token)) {
                 review.setErrorMessage("GitHub did not accept the comments, so the findings are only shown here.");
@@ -107,6 +158,7 @@ public class ReviewProcessor {
         String repo = review.getRepoFullName();
         String header = review.getSummary() + "\n\n**" + (found.isEmpty() ? "No issues found."
                 : found.size() + (found.size() == 1 ? " issue found." : " issues found.")) + "**";
+        String footer = "\n\n" + marker(review);
 
         List<GitHubClient.InlineComment> inline = new ArrayList<>();
         List<ReviewComment> elsewhere = new ArrayList<>();
@@ -119,16 +171,25 @@ public class ReviewProcessor {
         }
 
         boolean posted = github.createReview(repo, review.getPrNumber(), review.getHeadSha(),
-                header + list(elsewhere), inline, token)
+                header + list(elsewhere) + footer, inline, token)
                 // the pull request moved on since the diff was read: post everything in the body instead
                 || github.createReview(repo, review.getPrNumber(), review.getHeadSha(),
-                header + list(found), List.of(), token);
+                header + list(found) + footer, List.of(), token);
         if (!posted) {
             return false;
         }
+        markPosted(found);
+        return true;
+    }
+
+    private void markPosted(List<ReviewComment> found) {
         found.forEach(c -> c.setPostedToGithub(true));
         comments.saveAll(found);
-        return true;
+    }
+
+    /** GitHub hides this from readers. It shows, after a restart, whether this review was already posted. */
+    static String marker(Review review) {
+        return "<!-- review " + review.getId() + " -->";
     }
 
     private static String list(List<ReviewComment> items) {
@@ -164,6 +225,11 @@ public class ReviewProcessor {
         if (installation != null) {
             return appAuth.getInstallationToken(installation);
         }
+        if (userToken == null && review.getRequestedBy() != null) {
+            // sign-ins are never stored, so they don't survive a restart
+            throw new GitHubException("The server restarted and no longer has your GitHub sign-in. "
+                    + "Start the review again.", 401);
+        }
         if (userToken == null) {
             throw new GitHubException("The GitHub App is not installed on this repository", 404);
         }
@@ -197,9 +263,14 @@ public class ReviewProcessor {
 
     private void fail(Review review, String userMessage, Exception e) {
         review.setStatus(ReviewStatus.FAILED);
+        review.setActiveKey(null);
         review.setErrorMessage(userMessage);
         log.warn("Review {} of {}#{} failed: {} ({})", review.getId(), review.getRepoFullName(),
                 review.getPrNumber(), userMessage, causes(e));
+    }
+
+    /** This review already used its one paid call. */
+    private static class AlreadyPaidException extends RuntimeException {
     }
 
     /** Exception types and where they were thrown. Messages are left out: they can echo keys or source code. */

@@ -7,11 +7,10 @@ import com.sean.code_review.model.entity.ReviewStatus;
 import com.sean.code_review.repository.ReviewRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
-import org.springframework.core.task.TaskRejectedException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -19,7 +18,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
-/** Decides whether a review may start, then hands it to the background processor. */
+/** Decides whether a review may start, then puts it in the queue. */
 @Service
 public class ReviewService {
 
@@ -32,20 +31,23 @@ public class ReviewService {
     private static final List<ReviewStatus> RUNNING = List.of(ReviewStatus.PENDING, ReviewStatus.PROCESSING);
 
     private final ReviewRepository reviews;
-    private final ReviewProcessor processor;
+    private final ReviewQueue queue;
     private final GitHubClient github;
     private final RepositoryAccessService access;
     private final ReviewerSwitch reviewer;
     private final AppProperties app;
+    private final TransactionTemplate transaction;
 
-    public ReviewService(ReviewRepository reviews, ReviewProcessor processor, GitHubClient github,
-                         RepositoryAccessService access, ReviewerSwitch reviewer, AppProperties app) {
+    public ReviewService(ReviewRepository reviews, ReviewQueue queue, GitHubClient github,
+                         RepositoryAccessService access, ReviewerSwitch reviewer, AppProperties app,
+                         TransactionTemplate transaction) {
         this.reviews = reviews;
-        this.processor = processor;
+        this.queue = queue;
         this.github = github;
         this.access = access;
         this.reviewer = reviewer;
         this.app = app;
+        this.transaction = transaction;
         if (app.allowedOwners().isEmpty()) {
             log.warn("ALLOWED_GITHUB_OWNERS is empty: no repository will be reviewed");
         }
@@ -93,22 +95,23 @@ public class ReviewService {
         }
         requireOn(actual);
 
-        Review review;
-        synchronized (this) {
-            // a double click, or a webhook that got here first, must not pay for the same review twice
-            Optional<Review> running = reviews.findFirstByRepoFullNameAndPrNumberAndHeadShaAndStatusIn(
-                    actual, prNumber, pr.headSha(), RUNNING);
-            if (running.isPresent()) {
-                return running.get();
-            }
-            if (limitReached()) {
-                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "The daily review limit has been reached");
-            }
-            review = newReview(actual, prNumber, pr.title(), pr.headSha());
-            review.setRequestedBy(login);
-            review = reviews.save(review);
+        // a double click, or a webhook that got here first, must not pay for the same review twice
+        Optional<Review> running = findRunning(actual, prNumber, pr.headSha());
+        if (running.isPresent()) {
+            return running.get();
         }
-        return start(review, userToken);
+        Review review = newReview(actual, prNumber, pr.title(), pr.headSha());
+        review.setRequestedBy(login);
+        try {
+            return queue.start(saveWithinLimit(review, true), userToken);
+        } catch (DataIntegrityViolationException e) {
+            // someone else asked between the check and the save, and the database let only one in
+            return findRunning(actual, prNumber, pr.headSha()).orElseThrow(() -> e);
+        }
+    }
+
+    private Optional<Review> findRunning(String repo, int prNumber, String headSha) {
+        return reviews.findFirstByRepoFullNameAndPrNumberAndHeadShaAndStatusIn(repo, prNumber, headSha, RUNNING);
     }
 
     private void requireOn(String repo) {
@@ -130,22 +133,44 @@ public class ReviewService {
         if (SKIP.matcher(title).find()) {
             return Optional.empty();
         }
-        return queueOnce(repo, prNumber, title, headSha, installationId).map(r -> start(r, null));
-    }
-
-    /** One at a time, so two deliveries for the same commit cannot both pass the duplicate check. */
-    private synchronized Optional<Review> queueOnce(String repo, int prNumber, String title, String headSha,
-                                                    long installationId) {
-        if (reviews.existsByRepoFullNameAndPrNumberAndHeadShaAndStatusNot(repo, prNumber, headSha, ReviewStatus.FAILED)) {
-            return Optional.empty();
-        }
-        if (limitReached()) {
-            log.warn("Ignoring webhook: daily review limit reached");
+        if (hasReview(repo, prNumber, headSha)) {
             return Optional.empty();
         }
         Review review = newReview(repo, prNumber, title, headSha);
         review.setInstallationId(installationId > 0 ? installationId : null);
-        return Optional.of(reviews.save(review));
+        try {
+            return Optional.of(queue.start(saveWithinLimit(review, false), null));
+        } catch (DataIntegrityViolationException e) {
+            if (hasReview(repo, prNumber, headSha)) {
+                return Optional.empty(); // the same delivery twice at once: the database let only one in
+            }
+            throw e;
+        } catch (ApiException e) {
+            log.warn("Ignoring webhook: {}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** A failed review doesn't count, so a commit can be tried again. */
+    private boolean hasReview(String repo, int prNumber, String headSha) {
+        return reviews.existsByRepoFullNameAndPrNumberAndHeadShaAndStatusNot(repo, prNumber, headSha, ReviewStatus.FAILED);
+    }
+
+    /**
+     * One at a time, so the daily limit is exact. Duplicates don't depend on this: the database refuses them.
+     *
+     * @param again also when this commit already has a finished review, which then gives up its place
+     */
+    private synchronized Review saveWithinLimit(Review review, boolean again) {
+        if (limitReached()) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "The daily review limit has been reached");
+        }
+        return transaction.execute(status -> {
+            if (again) {
+                reviews.releaseFinished(review.getActiveKey());
+            }
+            return reviews.saveAndFlush(review);
+        });
     }
 
     public long reviewsInLastDay() {
@@ -162,28 +187,7 @@ public class ReviewService {
         review.setPrNumber(prNumber);
         review.setPrTitle(title.length() > 500 ? title.substring(0, 500) : title);
         review.setHeadSha(headSha);
+        review.setActiveKey(Review.activeKey(repo, prNumber, headSha));
         return review;
-    }
-
-    private Review start(Review review, String userToken) {
-        try {
-            processor.process(review.getId(), userToken);
-        } catch (TaskRejectedException e) {
-            review.setStatus(ReviewStatus.FAILED);
-            review.setErrorMessage("Too many reviews are queued. Try again shortly.");
-            return reviews.save(review);
-        }
-        return reviews.findById(review.getId()).orElse(review);
-    }
-
-    /** Work in flight is lost on restart, so don't leave it showing as running forever. */
-    @EventListener(ApplicationReadyEvent.class)
-    public void failInterruptedReviews() {
-        List<Review> stuck = reviews.findByStatusIn(RUNNING);
-        stuck.forEach(r -> {
-            r.setStatus(ReviewStatus.FAILED);
-            r.setErrorMessage("Interrupted by a server restart");
-        });
-        reviews.saveAll(stuck);
     }
 }
