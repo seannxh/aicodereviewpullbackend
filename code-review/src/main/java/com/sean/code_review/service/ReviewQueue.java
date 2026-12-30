@@ -47,11 +47,15 @@ public class ReviewQueue {
         this.workers = workers;
     }
 
-    /** @param review already saved as PENDING */
-    public Review start(Review review, String userToken) {
+    /** Call this before the review is committed, so a worker can't take it without its token. */
+    public void remember(String reviewId, String userToken) {
         if (userToken != null) {
-            userTokens.put(review.getId(), userToken);
+            userTokens.put(reviewId, userToken);
         }
+    }
+
+    /** @param review already saved as PENDING */
+    public Review start(Review review) {
         workers.execute(this::runWaiting);
         return reviews.findById(review.getId()).orElse(review);
     }

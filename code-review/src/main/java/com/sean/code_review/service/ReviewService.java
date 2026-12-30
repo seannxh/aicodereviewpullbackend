@@ -103,7 +103,7 @@ public class ReviewService {
         Review review = newReview(actual, prNumber, pr.title(), pr.headSha());
         review.setRequestedBy(login);
         try {
-            return queue.start(saveWithinLimit(review, true), userToken);
+            return queue.start(saveWithinLimit(review, true, userToken));
         } catch (DataIntegrityViolationException e) {
             // someone else asked between the check and the save, and the database let only one in
             return findRunning(actual, prNumber, pr.headSha()).orElseThrow(() -> e);
@@ -139,7 +139,7 @@ public class ReviewService {
         Review review = newReview(repo, prNumber, title, headSha);
         review.setInstallationId(installationId > 0 ? installationId : null);
         try {
-            return Optional.of(queue.start(saveWithinLimit(review, false), null));
+            return Optional.of(queue.start(saveWithinLimit(review, false, null)));
         } catch (DataIntegrityViolationException e) {
             if (hasReview(repo, prNumber, headSha)) {
                 return Optional.empty(); // the same delivery twice at once: the database let only one in
@@ -161,7 +161,7 @@ public class ReviewService {
      *
      * @param again also when this commit already has a finished review, which then gives up its place
      */
-    private synchronized Review saveWithinLimit(Review review, boolean again) {
+    private synchronized Review saveWithinLimit(Review review, boolean again, String userToken) {
         if (limitReached()) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "The daily review limit has been reached");
         }
@@ -169,7 +169,9 @@ public class ReviewService {
             if (again) {
                 reviews.releaseFinished(review.getActiveKey());
             }
-            return reviews.saveAndFlush(review);
+            Review saved = reviews.saveAndFlush(review);
+            queue.remember(saved.getId(), userToken);
+            return saved;
         });
     }
 
