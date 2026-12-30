@@ -22,7 +22,8 @@ public record ReviewDto(
         Instant createdAt,
         Instant completedAt,
         Counts counts,
-        List<CommentDto> comments) {
+        List<CommentDto> comments,
+        boolean skipped) {
 
     public record Counts(long error, long warning, long suggestion, long resolved) {
     }
@@ -43,7 +44,8 @@ public record ReviewDto(
                 includeComments
                         ? comments.stream().map(c -> new CommentDto(c.getId(), c.getFilePath(), c.getLineNumber(),
                                 c.getSeverity(), c.getComment(), c.getSuggestion(), c.isPostedToGithub(), c.getResolution())).toList()
-                        : null);
+                        : null,
+                Boolean.TRUE.equals(r.getSkipped()));
     }
 
     private static long count(List<ReviewComment> comments, String severity) {

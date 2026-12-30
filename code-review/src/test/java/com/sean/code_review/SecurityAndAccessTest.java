@@ -163,12 +163,13 @@ class SecurityAndAccessTest {
         mvc.perform(webhook(payload("octo/mine"))).andExpect(status().isOk());
         mvc.perform(request(MANUAL)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("turned off")));
-        assertEquals(0, reviews.count());
+        assertEquals(1, reviews.count());
+        assertEquals("The reviewer was off when this pull request changed.", reviews.findAll().get(0).getErrorMessage());
         verify(model, never()).review(anyString(), anyString());
 
         mvc.perform(toggle("/api/reviewer", "octo", "{\"on\":true}")).andExpect(jsonPath("$.on").value(true));
         mvc.perform(request(MANUAL)).andExpect(status().isAccepted());
-        assertEquals(1, reviews.count());
+        assertEquals(2, reviews.count()); // the skipped one was another pull request, so it stays listed
     }
 
     @Test
@@ -200,9 +201,8 @@ class SecurityAndAccessTest {
                 .andExpect(jsonPath("$.repositories", hasSize(1))) // octo/secret is not visible to alice
                 .andExpect(jsonPath("$.repositories[0].on").value(false));
 
-        long before = reviews.count();
         mvc.perform(webhook(payload("octo/mine"))).andExpect(status().isOk());
-        assertEquals(before, reviews.count());
+        verify(model, never()).review(anyString(), anyString());
         mvc.perform(webhook(payload("octo/other"))).andExpect(status().isAccepted());
     }
 
@@ -210,7 +210,45 @@ class SecurityAndAccessTest {
     void aTitleCanAskToSkipTheReview() throws Exception {
         String body = payload("octo/mine").replace("\"title\":\"t\"", "\"title\":\"Bump deps [Skip Review]\"");
         mvc.perform(webhook(body)).andExpect(status().isOk());
-        assertEquals(0, reviews.count());
+        mvc.perform(webhook(body.replace("\"sha\":\"", "\"sha\":\"next"))).andExpect(status().isOk());
+
+        // one entry however many commits were skipped, and it doesn't use up the daily limit
+        mvc.perform(get("/api/reviews").with(alice()))
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].skipped").value(true))
+                .andExpect(jsonPath("$[0].status").value("failed"))
+                .andExpect(jsonPath("$[0].errorMessage").value("Its title asks to skip the review."));
+        mvc.perform(get("/api/reviewer").with(alice())).andExpect(jsonPath("$.reviewsToday").value(0));
+        verify(model, never()).review(anyString(), anyString());
+    }
+
+    @Test
+    void aSkippedPullRequestIsReviewedOnlyWhenSomeoneAsks() throws Exception {
+        when(github.diff(anyString(), anyInt(), any())).thenReturn(CHANGE);
+        String skipped = payload("octo/mine").replace("\"title\":\"t\"", "\"title\":\"t [skip review]\"");
+        mvc.perform(webhook(skipped)).andExpect(status().isOk());
+        int number = reviews.findAll().get(0).getPrNumber();
+
+        mvc.perform(request("{\"repository\":\"octo/mine\",\"prNumber\":" + number + "}"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.skipped").value(false))
+                .andExpect(jsonPath("$.status").value("complete"));
+
+        assertEquals(1, reviews.count()); // the review took the place of the skipped entry
+        verify(model, times(1)).review(anyString(), anyString());
+    }
+
+    @Test
+    void aFailedReviewCanBeRetriedAndNeverRetriesItself() throws Exception {
+        when(github.diff(anyString(), anyInt(), any())).thenReturn(CHANGE);
+        when(model.review(anyString(), anyString()))
+                .thenThrow(new ReviewModel.ReviewModelException("The AI service could not be reached"))
+                .thenReturn(new ReviewModel.ReviewResult("ok", List.of()));
+        mvc.perform(request(MANUAL)).andExpect(jsonPath("$.status").value("failed"));
+        verify(model, times(1)).review(anyString(), anyString());
+
+        mvc.perform(request(MANUAL)).andExpect(jsonPath("$.status").value("complete"));
+        verify(model, times(2)).review(anyString(), anyString());
     }
 
     @Test
@@ -316,6 +354,8 @@ class SecurityAndAccessTest {
         assertEquals("keep", comments.findAll().get(0).getComment());
     }
 
+    private static final String CHANGE =
+            "diff --git a/A.java b/A.java\n--- a/A.java\n+++ b/A.java\n@@ -1,1 +1,2 @@\n a\n+b\n";
     private static final String MANUAL = "{\"repository\":\"octo/mine\",\"prNumber\":7}";
 
     private RequestPostProcessor signedIn(String login) {

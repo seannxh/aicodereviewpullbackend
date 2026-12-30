@@ -65,6 +65,10 @@ public class Review {
     @Column(name = "active_key")
     private String activeKey;
 
+    /** True for a pull request that was not reviewed on purpose. Stored as FAILED, with the reason as its message. */
+    @Column(name = "skipped")
+    private Boolean skipped;
+
     /** While a server is running this review it keeps moving this forward. In the past means that server is gone. */
     @Column(name = "lease_until")
     private Instant leaseUntil;
@@ -76,6 +80,11 @@ public class Review {
     /** Set together with the saved findings: from here on only posting to GitHub is left. */
     @Column(name = "findings_saved_at")
     private Instant findingsSavedAt;
+
+    /** A pull request has one skipped entry at most, whatever number of commits were skipped. */
+    public static String skippedKey(String repoFullName, int prNumber) {
+        return repoFullName.toLowerCase(Locale.ROOT) + "#" + prNumber + "@skipped";
+    }
 
     /** Null when the commit is unknown, because then nothing can be called a duplicate. */
     public static String activeKey(String repoFullName, int prNumber, String headSha) {
