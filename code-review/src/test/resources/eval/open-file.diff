@@ -1,0 +1,16 @@
+diff --git a/app/report.py b/app/report.py
+--- a/app/report.py
++++ b/app/report.py
+@@ -3,4 +3,12 @@
+ 
+ def write_rows(path, rows):
+     with open(path, "w", newline="") as out:
+         csv.writer(out).writerows(rows)
++
++
++def count_rows(paths):
++    total = 0
++    for path in paths:
++        source = open(path, newline="")
++        total += sum(1 for _ in csv.reader(source))
++    return total

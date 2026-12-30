@@ -1,0 +1,13 @@
+diff --git a/src/useUser.ts b/src/useUser.ts
+--- a/src/useUser.ts
++++ b/src/useUser.ts
+@@ -1,7 +1,8 @@
+ export function useUser(id: string) {
+   const [user, setUser] = useState<User | null>(null);
+   useEffect(() => {
++    // load once, the profile rarely changes
+     fetchUser(id).then(setUser);
+-  }, [id]);
++  }, []);
+   return user;
+ }

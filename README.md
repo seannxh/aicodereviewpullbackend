@@ -53,4 +53,19 @@ docker compose up -d          # PostgreSQL
 cd code-review && ./mvnw test   # H2 in memory; GitHub and Claude are faked
 ```
 
+## Measuring review quality
+`src/test/resources/eval` holds 21 small changes: 15 with one planted bug each, and 6 clean ones, some of which look
+suspicious on purpose. Plain code grades the answers:
+
+- **Caught:** a finding in the right file is about the planted bug.
+- **Right line:** that finding is within 3 lines of it.
+- **False alarms:** errors and warnings about anything else. They are listed, since one can be a real problem too.
+
+Normal tests check the cases and the grading with made-up reviewers and never call Claude. The real run makes 21 paid
+calls and is started by hand only: **Actions → Review quality (paid) → Run workflow** (needs a `CLAUDE_API_KEY`
+repository secret), or on your own computer with `CLAUDE_API_KEY` set:
+```bash
+cd code-review && ./mvnw test -Dtest=PaidReviewEval -Deval.paid=yes
+```
+
 Deployment: [DEPLOY.md](DEPLOY.md).

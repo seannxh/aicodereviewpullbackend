@@ -87,7 +87,9 @@ public class ClaudeReviewModel implements ReviewModel {
         }
         StructuredMessageCreateParams<Output> params = builder.build();
         try {
-            return toResult(client.messages().create(params));
+            StructuredMessage<Output> message = client.messages().create(params);
+            log.info("{} read {} tokens and wrote {}", model, message.usage().inputTokens(), message.usage().outputTokens());
+            return toResult(message);
         } catch (UnauthorizedException e) {
             throw new ReviewModelException("The AI service rejected the API key", e);
         } catch (RateLimitException e) {

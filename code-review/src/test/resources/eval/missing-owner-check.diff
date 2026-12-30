@@ -1,0 +1,14 @@
+diff --git a/src/InvoiceController.java b/src/InvoiceController.java
+--- a/src/InvoiceController.java
++++ b/src/InvoiceController.java
+@@ -7,5 +7,10 @@
+             throw new NotFound();
+         }
+         return invoice;
+     }
++
++    @DeleteMapping("/invoices/{id}")
++    void remove(@PathVariable long id, @AuthenticationPrincipal Account me) {
++        invoices.deleteById(id);
++    }
+ }

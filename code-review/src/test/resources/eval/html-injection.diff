@@ -1,0 +1,14 @@
+diff --git a/src/Comment.tsx b/src/Comment.tsx
+--- a/src/Comment.tsx
++++ b/src/Comment.tsx
+@@ -1,8 +1,9 @@
+ export function Comment({ author, text }: Props) {
++  const html = text.replace(/\n/g, "<br>");
+   return (
+     <article>
+       <h3>{author}</h3>
+-      <p>{text}</p>
++      <p dangerouslySetInnerHTML={{ __html: html }} />
+     </article>
+   );
+ }

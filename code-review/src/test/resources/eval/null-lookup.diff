@@ -1,0 +1,17 @@
+diff --git a/src/Greeting.java b/src/Greeting.java
+--- a/src/Greeting.java
++++ b/src/Greeting.java
+@@ -1,11 +1,8 @@
+ class Greeting {
+     private final Map<String, Customer> customers;
+ 
++    /** @param id may be unknown */
+     String hello(String id) {
+-        Customer customer = customers.get(id);
+-        if (customer == null) {
+-            return "Hello";
+-        }
+-        return "Hello " + customer.name();
++        return "Hello " + customers.get(id).name();
+     }
+ }
