@@ -1,0 +1,23 @@
+name: Image check
+on:
+  push:
+    branches: ['harden/6-image-check']
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: codereview
+          POSTGRES_PASSWORD: localdev
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: git worktree add /tmp/old 5baa095
+      - run: docker build -q -t old /tmp/old/code-review & docker build -q -t new code-review && wait
+      - run: bash .github/image-check.sh
