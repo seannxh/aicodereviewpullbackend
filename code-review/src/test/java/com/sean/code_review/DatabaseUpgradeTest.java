@@ -2,70 +2,49 @@ package com.sean.code_review;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-import java.sql.DriverManager;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Starts the app on a database from before the duplicate rule, with duplicates already in it. */
+/**
+ * Starts the app on PostgreSQL, the same database as production, with Hibernate checking every table.
+ */
+@EnabledIfEnvironmentVariable(named = PostgresApp.URL_VARIABLE, matches = "jdbc:postgresql:.+")
 class DatabaseUpgradeTest {
 
-    private static final String OLD_TABLE = """
-            create table reviews (
-              id varchar(255) not null primary key,
-              repo_full_name varchar(255) not null,
-              pr_number integer not null,
-              pr_title varchar(512),
-              head_sha varchar(64),
-              status varchar(16) not null check (status in ('PENDING','PROCESSING','COMPLETE','FAILED')),
-              installation_id bigint,
-              requested_by varchar(255),
-              summary text,
-              error_message varchar(512),
-              created_at timestamp(6) with time zone not null,
-              completed_at timestamp(6) with time zone)""";
+    /** What the live database looked like on December 30, 2026, right before Flyway. */
+    private static final String LIVE = "/db/live-2026-12-30.sql";
 
     @Test
-    void h2() throws Exception {
-        upgrade("jdbc:h2:mem:upgrade;MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "");
-    }
-
-    /** The same database as production. CI starts one; locally: docker compose up -d. */
-    @Test
-    @EnabledIfEnvironmentVariable(named = "UPGRADE_TEST_DB_URL", matches = "jdbc:postgresql:.+")
-    void postgres() throws Exception {
-        upgrade(System.getenv("UPGRADE_TEST_DB_URL"), "postgres", "localdev");
-    }
-
-    private static void upgrade(String url, String user, String password) throws Exception {
-        try (var db = DriverManager.getConnection(url, user, password); var sql = db.createStatement()) {
-            // H2 can't use a hand-written check after the connection that made it closes; PostgreSQL keeps it
-            sql.execute(url.startsWith("jdbc:h2") ? OLD_TABLE.replaceFirst(" check \\(status in .*\\)\\)", "") : OLD_TABLE);
-            insertOld(sql, "done-1", "sha-1", "COMPLETE");
-            insertOld(sql, "done-2", "sha-1", "COMPLETE");
-            insertOld(sql, "failed", "sha-1", "FAILED");
-            insertOld(sql, "halfway", "sha-2", "PROCESSING");
-            insertOld(sql, "waiting-1", "sha-3", "PENDING");
-            insertOld(sql, "waiting-2", "sha-3", "PENDING");
+    void theLiveTablesAreTakenOverWithoutTouchingTheirRows() throws Exception {
+        try (Connection db = PostgresApp.emptySchema("live"); var sql = db.createStatement()) {
+            sql.execute(resource(LIVE));
+            insert(sql, "done-1", "sha-1", "COMPLETE");
+            insert(sql, "done-2", "sha-1", "COMPLETE");
+            insert(sql, "failed", "sha-1", "FAILED");
+            insert(sql, "halfway", "sha-2", "PROCESSING");
+            insert(sql, "waiting-1", "sha-3", "PENDING");
+            insert(sql, "waiting-2", "sha-3", "PENDING");
+            sql.execute("insert into review_comments (id, review_id, comment, posted_to_github) values ('c', 'done-1', 'old', true)");
         }
 
-        // twice, because every deploy after the first starts on a database that already has the rule
+        // twice, because every deploy after the first starts on a database that Flyway already knows
         for (int start = 1; start <= 2; start++) {
-            try (var app = new SpringApplicationBuilder(CodeReviewApplication.class).run(
-                    "--server.port=0", "--spring.jpa.hibernate.ddl-auto=update", "--spring.datasource.url=" + url,
-                    "--spring.datasource.username=" + user, "--spring.datasource.password=" + password)) {
+            try (var app = PostgresApp.start("live")) {
                 JdbcTemplate db = app.getBean(JdbcTemplate.class);
+                assertEquals("BASELINE", db.queryForObject("select type from flyway_schema_history where version = '1'", String.class));
                 assertEquals(6, db.queryForObject("select count(*) from reviews", Integer.class));
+                assertEquals("old", db.queryForObject("select comment from review_comments where id = 'c'", String.class));
                 assertEquals("COMPLETE", status(db, "done-1"));
                 assertEquals("COMPLETE", status(db, "done-2"));
                 // an old version may already have paid for this one, so it isn't run again by itself
                 assertEquals("FAILED", status(db, "halfway"));
-                assertEquals(1, db.queryForObject(
-                        "select count(*) from reviews where error_message like 'Another review of the same commit%'",
-                        Integer.class));
 
                 String key = "octo/mine#1@new-" + start;
                 insertNew(db, "first", key);
@@ -75,11 +54,51 @@ class DatabaseUpgradeTest {
         }
     }
 
+    @Test
+    void aNewDatabaseGetsTheSameTablesAsTheLiveOne() throws Exception {
+        List<String> live;
+        try (Connection db = PostgresApp.emptySchema("live_copy"); var sql = db.createStatement()) {
+            sql.execute(resource(LIVE));
+        }
+        PostgresApp.emptySchema("fresh").close();
+        try (var app = PostgresApp.start("fresh")) {
+            assertEquals("SQL", app.getBean(JdbcTemplate.class)
+                    .queryForObject("select type from flyway_schema_history where version = '1'", String.class));
+        }
+        try (var app = PostgresApp.start("live_copy")) {
+            live = layout(app.getBean(JdbcTemplate.class), "live_copy");
+        }
+        try (var app = PostgresApp.start("fresh")) {
+            assertEquals(String.join("\n", live), String.join("\n", layout(app.getBean(JdbcTemplate.class), "fresh")));
+        }
+        assertTrue(live.size() > 30, "the layout was read");
+    }
+
+    /** Every column, index and constraint, as one line each. */
+    private static List<String> layout(JdbcTemplate db, String schema) {
+        List<String> lines = new ArrayList<>(db.queryForList("""
+                select table_name || ' ' || column_name || ' ' || data_type || ' ' || coalesce(character_maximum_length, 0)
+                       || ' ' || is_nullable || ' ' || coalesce(column_default, '')
+                from information_schema.columns where table_schema = ? order by 1""", String.class, schema));
+        lines.addAll(db.queryForList("select replace(indexdef, ?, '') from pg_indexes where schemaname = ? order by 1",
+                String.class, schema + ".", schema));
+        lines.addAll(db.queryForList("""
+                select conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint
+                where connamespace = ?::regnamespace order by 1""", String.class, schema));
+        return lines;
+    }
+
+    private static String resource(String path) throws Exception {
+        try (var in = DatabaseUpgradeTest.class.getResourceAsStream(path)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
     private static String status(JdbcTemplate db, String id) {
         return db.queryForObject("select status from reviews where id = ?", String.class, id);
     }
 
-    private static void insertOld(java.sql.Statement sql, String id, String sha, String status) throws Exception {
+    private static void insert(java.sql.Statement sql, String id, String sha, String status) throws Exception {
         sql.execute("insert into reviews (id, repo_full_name, pr_number, head_sha, status, created_at) values ('"
                 + id + "', 'octo/mine', 1, '" + sha + "', '" + status + "', current_timestamp)");
     }

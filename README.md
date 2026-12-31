@@ -25,8 +25,14 @@ A running review holds a 90 second lease that its server keeps renewing, so two 
 same one. GitHub sign-ins are never stored: a manual review picked up after a restart uses the GitHub App's own access.
 
 `active_key` (repository, pull request and commit) has a unique index, so the database itself allows one review per
-commit. A failed review gives its key up, and so does a finished one when someone asks for a new review. The columns
-and the index are added on startup; existing rows are kept, duplicates included.
+commit. A failed review gives its key up, and so does a finished one when someone asks for a new review. Existing
+rows are kept, duplicates included.
+
+## Database changes
+Flyway runs the numbered files in `src/main/resources/db/migration` on startup, each one once. To change a table, add
+the next file; never edit one that has been live. Hibernate changes nothing: it checks that the tables fit the code, and
+the app doesn't start if they don't, so the previous version keeps running. The live database is older than Flyway, so
+version 1 is only noted there. CI starts the app on a copy of the live table layout, on the same PostgreSQL version.
 
 ## API
 | Method | Path | Notes |
@@ -49,7 +55,7 @@ Sign in at `/oauth2/authorization/github`. State-changing calls send the `XSRF-T
 ## Turning it off
 The main switch covers every repository, and each repository also has its own. While either is off, webhooks and manual
 requests start nothing, and a review that was already queued stops before Claude is called. The state is stored in
-`reviewer_pauses` (created on startup), so it survives restarts. To skip a single pull request, put `[skip review]` in
+`reviewer_pauses`, so it survives restarts. To skip a single pull request, put `[skip review]` in
 its title.
 
 A pull request that was skipped (by its title, the switch or the daily limit) is listed as skipped with the reason. It
