@@ -3,7 +3,8 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # harden/** too, so a branch is tested without opening a pull request
+    branches: [main, 'harden/**']
 
 permissions:
   contents: read
@@ -18,7 +19,7 @@ jobs:
     services:
       # the same database as production, to test starting on tables from an older version
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_DB: codereview
           POSTGRES_PASSWORD: localdev # only exists inside this run
