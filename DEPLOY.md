@@ -27,7 +27,7 @@ Create a project at neon.tech and open **Connect**. Build:
 | `GITHUB_PRIVATE_KEY` | same page → **Generate a private key**, paste the whole `.pem` file |
 | `GITHUB_WEBHOOK_SECRET` | a long random string; use the same value in step 3 |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | same app page → client id, **Generate a new client secret** |
-| `DATA_ENCRYPTION_KEY` | 32 random bytes: `openssl rand -base64 32`. Keep a copy somewhere safe |
+| `DATA_ENCRYPTION_KEY` | 32 random bytes: `openssl rand -base64 32`. Keep a copy somewhere safe: without it the stored findings can never be read again |
 | `CLAUDE_API_KEY` | console.anthropic.com → API keys (needs credit) |
 
 Check `https://<service>.onrender.com/actuator/health` returns `{"status":"UP"}`.

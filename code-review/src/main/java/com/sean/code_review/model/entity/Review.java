@@ -1,5 +1,6 @@
 package com.sean.code_review.model.entity;
 
+import com.sean.code_review.security.LockedText;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
@@ -46,6 +47,7 @@ public class Review {
     @Column(name = "requested_by")
     private String requestedBy;
 
+    @Convert(converter = LockedText.Summary.class)
     @Column(name = "summary", columnDefinition = "TEXT")
     private String summary;
 

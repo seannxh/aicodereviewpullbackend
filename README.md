@@ -72,9 +72,17 @@ is never reviewed by itself later: someone starts it from the dashboard, the sam
 
 - **Sign-ins** are kept in the database, so a restart signs nobody out. All of a sign-in is locked, the GitHub token
   included. The cookie is signed too, so reading the table is not enough to use someone's sign-in.
-- **Without the key** the app still runs. Sign-ins then stay in memory, and no token is ever stored.
+- **Findings and summaries** are locked too. Repository names, pull request titles and file paths are not, because the
+  lists sort and filter on them.
+- **Without the key** the app still runs. Findings are then stored readable, sign-ins stay in memory, and no token is
+  ever stored. Once findings are locked, the app refuses to start without their key instead of showing broken pages.
+
+When the key is first set, a background job locks what was saved before. Versions from before this can't read locked
+findings, so rolling back past it shows them as `locked:v1:...` until a newer version is back.
 
 To swap the key, put the new one in `DATA_ENCRYPTION_KEY` and the previous one in `DATA_ENCRYPTION_OLD_KEYS`.
+On the next start the same job moves everything to the new key. When the log says "No other key is needed now", empty
+`DATA_ENCRYPTION_OLD_KEYS`.
 
 ## Run locally
 ```bash
