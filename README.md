@@ -67,6 +67,15 @@ is never reviewed by itself later: someone starts it from the dashboard, the sam
 - No shared personal access token; secrets come from the environment.
 - Diffs are treated as untrusted input to the model; source code is not logged.
 
+## Locked data
+`DATA_ENCRYPTION_KEY` locks data with AES-256-GCM before it is stored.
+
+- **Sign-ins** are kept in the database, so a restart signs nobody out. All of a sign-in is locked, the GitHub token
+  included. The cookie is signed too, so reading the table is not enough to use someone's sign-in.
+- **Without the key** the app still runs. Sign-ins then stay in memory, and no token is ever stored.
+
+To swap the key, put the new one in `DATA_ENCRYPTION_KEY` and the previous one in `DATA_ENCRYPTION_OLD_KEYS`.
+
 ## Run locally
 ```bash
 cd code-review

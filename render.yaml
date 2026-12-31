@@ -28,6 +28,8 @@ services:
         sync: false
       - key: GITHUB_CLIENT_SECRET
         sync: false
+      - key: DATA_ENCRYPTION_KEY
+        sync: false
       - key: CLAUDE_API_KEY
         sync: false
       - key: CLAUDE_MODEL
