@@ -50,8 +50,8 @@ public class GitHubAppAuthService {
     private final String apiUrl;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    // installationId -> cached token
-    private final Map<Long, CachedToken> tokenCache = new ConcurrentHashMap<>();
+    // installation and repository -> cached token
+    private final Map<String, CachedToken> tokenCache = new ConcurrentHashMap<>();
 
     public GitHubAppAuthService(com.sean.code_review.config.AppProperties app) {
         this.apiUrl = app.githubApiUrl();
@@ -93,20 +93,22 @@ public class GitHubAppAuthService {
     // -------------------------------------------------------------------------
 
     /**
-     * Returns a valid installation access token for the given installation.
+     * Returns a valid access token that works for this one repository, even when the App is installed on more.
      * Fetches a fresh one from GitHub if the cached token is expired or missing.
      */
-    public String getInstallationToken(long installationId) throws Exception {
-        CachedToken cached = tokenCache.get(installationId);
+    public String getInstallationToken(long installationId, String repoFullName) throws Exception {
+        String key = installationId + " " + repoFullName.toLowerCase(java.util.Locale.ROOT);
+        CachedToken cached = tokenCache.get(key);
         if (cached != null && !cached.isExpired()) {
             return cached.token();
         }
 
         String jwt = generateAppJwt();
-        String token = fetchInstallationToken(installationId, jwt);
+        String token = fetchInstallationToken(installationId, repoFullName, jwt);
 
         // Cache with a 55-minute TTL (tokens last 1 hour; we refresh 5 min early)
-        tokenCache.put(installationId, new CachedToken(token, Instant.now().plusSeconds(3300)));
+        tokenCache.values().removeIf(CachedToken::isExpired);
+        tokenCache.put(key, new CachedToken(token, Instant.now().plusSeconds(3300)));
         return token;
     }
 
@@ -185,12 +187,15 @@ public class GitHubAppAuthService {
     // GitHub API call — exchange JWT for installation token
     // -------------------------------------------------------------------------
 
-    private String fetchInstallationToken(long installationId, String jwt) throws IOException {
+    private String fetchInstallationToken(long installationId, String repoFullName, String jwt) throws IOException {
         String url = apiUrl + "/app/installations/" + installationId + "/access_tokens";
+
+        String only = objectMapper.writeValueAsString(
+                Map.of("repositories", java.util.List.of(repoFullName.substring(repoFullName.indexOf('/') + 1))));
 
         Request request = new Request.Builder()
                 .url(url)
-                .post(RequestBody.create("", MediaType.parse("application/json")))
+                .post(RequestBody.create(only, MediaType.parse("application/json")))
                 .addHeader("Authorization", "Bearer " + jwt)
                 .addHeader("Accept", "application/vnd.github+json")
                 .addHeader("X-GitHub-Api-Version", "2022-11-28")

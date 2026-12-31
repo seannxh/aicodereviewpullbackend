@@ -223,7 +223,7 @@ public class ReviewProcessor {
             installation = appAuth.findInstallationId(review.getRepoFullName()).orElse(null);
         }
         if (installation != null) {
-            return appAuth.getInstallationToken(installation);
+            return appAuth.getInstallationToken(installation, review.getRepoFullName());
         }
         if (userToken == null && review.getRequestedBy() != null) {
             // sign-ins are never stored, so they don't survive a restart

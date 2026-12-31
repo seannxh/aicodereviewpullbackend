@@ -146,6 +146,7 @@ class SignInAfterRestartTest {
     private void signIn() throws IOException {
         cookies.clear();
         Response toGitHub = get("/oauth2/authorization/github");
+        assertEquals("read:user", okhttp3.HttpUrl.get(toGitHub.header("Location")).queryParameter("scope"));
         String state = okhttp3.HttpUrl.get(Objects.requireNonNull(toGitHub.header("Location"))).queryParameter("state");
         Response back = get("/login/oauth2/code/github?code=x&state=" + java.net.URLEncoder.encode(state, StandardCharsets.UTF_8));
         assertEquals("http://app.test/dashboard", back.header("Location"));

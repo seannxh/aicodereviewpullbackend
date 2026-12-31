@@ -5,6 +5,7 @@ import com.sean.code_review.model.entity.ReviewComment;
 import com.sean.code_review.model.entity.ReviewStatus;
 import com.sean.code_review.repository.ReviewCommentRepository;
 import com.sean.code_review.repository.ReviewRepository;
+import com.sean.code_review.service.GitHubAppAuthService;
 import com.sean.code_review.service.ReviewProcessor;
 import com.sean.code_review.service.ReviewQueue;
 import com.sean.code_review.service.ReviewerSwitch;
@@ -79,6 +80,7 @@ class EndToEndReviewTest {
             public MockResponse dispatch(RecordedRequest request) {
                 String path = request.getPath();
                 if (path.endsWith("/access_tokens")) {
+                    bodies.put("token", request.getBody().readUtf8());
                     return json("{\"token\":\"installation-token\"}").setResponseCode(tokenStatus);
                 }
                 if (path.contains("/reviews?")) {
@@ -136,6 +138,7 @@ class EndToEndReviewTest {
     @Autowired ReviewerSwitch reviewer;
     @Autowired ReviewProcessor processor;
     @Autowired ReviewQueue queue;
+    @Autowired GitHubAppAuthService appAuth;
 
     @BeforeEach
     void reset() {
@@ -173,6 +176,16 @@ class EndToEndReviewTest {
         assertTrue(posted.contains("\"line\":2"));
         assertFalse(posted.contains("\"line\":99"));
         assertTrue(posted.contains("A.java:99"));
+    }
+
+    @Test
+    void eachRepositoryGetsATokenOfItsOwn() throws Exception {
+        appAuth.getInstallationToken(42, "octo/first");
+        assertEquals("{\"repositories\":[\"first\"]}", bodies.remove("token"));
+        appAuth.getInstallationToken(42, "Octo/First"); // the same one, still valid
+        assertNull(bodies.get("token"));
+        appAuth.getInstallationToken(42, "octo/second");
+        assertEquals("{\"repositories\":[\"second\"]}", bodies.get("token"));
     }
 
     @Test

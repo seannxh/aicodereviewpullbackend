@@ -36,6 +36,8 @@ Check `https://<service>.onrender.com/actuator/health` returns `{"status":"UP"}`
 - **Webhook URL:** `https://<service>.onrender.com/api/webhooks/github`
 - **Webhook secret:** the value of `GITHUB_WEBHOOK_SECRET`
 - **Callback URL:** `<APP_PUBLIC_URL>/login/oauth2/code/github`
+- **Client id:** must be the GitHub App's own (it starts with `Iv`), not a classic OAuth app's, which would need the
+  far wider `repo` scope
 - **Repository permissions:** Pull requests: read and write; Contents: read-only; Metadata: read-only
 - **Subscribe to events:** Pull request
 

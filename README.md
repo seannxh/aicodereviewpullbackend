@@ -65,6 +65,9 @@ is never reviewed by itself later: someone starts it from the dashboard, the sam
 - Users only see reviews for repositories GitHub says they can read.
 - Only repositories owned by `ALLOWED_GITHUB_OWNERS` are ever reviewed.
 - No shared personal access token; secrets come from the environment.
+- Sign-in asks GitHub only who the person is (`read:user`, not `repo`). People sign in through the GitHub App, so their token can do only what the App may
+  (read code, read and write pull requests), only where it is installed, and only what the person may do themselves.
+- Each review uses a token that works for its one repository only.
 - Diffs are treated as untrusted input to the model; source code is not logged.
 
 ## Locked data
